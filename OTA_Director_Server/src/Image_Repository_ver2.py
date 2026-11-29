@@ -136,6 +136,9 @@ class FileHandler:
             with open("../Image_Repo/meta/timestamp.json", "r", encoding="utf-8") as f:
                 data = json.load(f)
             
+            # ----------------------
+            # 교체 필요
+            # ----------------------
             upload_url = f"https://{self.MQTT_BROKER}:8443"
             data["url"] = upload_url
             

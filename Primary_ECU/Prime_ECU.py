@@ -1,12 +1,13 @@
 # Primary_ECU/Prime_ECU.py
 import json, ssl, time, tarfile, os, shutil, binascii, hashlib
 import paho.mqtt.client as mqtt
-import requests
+import requests, sys
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urljoin
 from utils.fastcdc_chunking import run_container
 from utils.fastcdc_chunking import join_all, load_image_from_oci, run_container
 from utils.metrics import measure
+from pathlib import Path
 
 try:
     from zoneinfo import ZoneInfo  # Python 3.9+

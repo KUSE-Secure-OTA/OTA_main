@@ -392,11 +392,12 @@ def load_image_from_tar(tar_path):
     return dur
 
 # ------------------------- 6) 스모크 테스트 -------------------------
-def run_container(ver):
+def run_container(image_ref:str):
     print('--- [6/6] 컨테이너 실행 ---')
     cmd = [
         'podman', 'run', '--rm',
         # 원래 스크립트의 -it
+        '--pull=never',
         '-it',
         '--name', 'hu_qt5_run',
         '--network', 'host',
@@ -405,9 +406,9 @@ def run_container(ver):
         '-e', f'DISPLAY={os.environ.get("DISPLAY", "")}',
         '-v', '/tmp/.X11-unix:/tmp/.X11-unix:rw',
         '--device', '/dev/dri',
-        f"{IMAGE_NAME}:{ver}",
+        image_ref,
     ]
-    print(f"> 실행: podman run --rm {IMAGE_NAME}")
+    print(f"> 실행: podman run --rm {image_ref}")
     subprocess.run(cmd, check=True)
 
 # ------------------------- 메인 -------------------------

@@ -13,7 +13,7 @@
       {
         "ecu": "ivi",
         "images": {
-          "image_name": "ivi_2.0.0",
+          "image_name": "ivi_2.1.0",
           "image_info": {
             "hashes": {
               "sha256": "884e30003fa8680fe98e7dcb84edd9b94646579955b030c9359e940282e0e540",
