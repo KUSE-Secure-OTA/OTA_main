@@ -62,4 +62,5 @@ root_keys/
 # Runtime Generated Data
 Primary_ECU/downloads/
 OTA_Director_Server/src_add/stage/*
-!OTA_Director_Server/src_add/stage/.gitkeep
+!OTA_Director_Server/src_add/stage/.gitkeepOTA_Director_Server/src_add/**/*.tar
+OTA_Director_Server/src_add/*.tar
