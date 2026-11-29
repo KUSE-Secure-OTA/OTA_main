@@ -1,0 +1,11 @@
+# Spec 1-6: after attaching the harness, check representative artifacts with the manuscript
+# configurations (stateless, stateless+muca), 3 runs each, against Table 5 decisions.
+name: regression_check
+modes: [stateless, stateless+muca]
+artifacts: [benign, sc_complete_reuse, forbidden_component]
+runs: 3
+transfer: dedup
+isolation_profile: current
+stages: [metadata, transfer, static, dynamic, install]
+container_reset: candidates
+run_timeout_sec: 3600

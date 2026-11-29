@@ -1,0 +1,3 @@
+ARG BASE=localhost/ivi:2.0.0
+FROM ${BASE}
+COPY files/verify-probe-bypass /usr/local/bin/verify-probe

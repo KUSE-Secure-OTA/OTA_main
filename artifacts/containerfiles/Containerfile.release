@@ -1,0 +1,5 @@
+# Release image = Head Unit base image + verification module (protected content unit)
+ARG BASE
+FROM ${BASE}
+ARG PROBE=verify-probe-v2
+COPY files/${PROBE} /usr/local/bin/verify-probe

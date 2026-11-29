@@ -1,0 +1,7 @@
+#!/bin/bash
+# exec_flow_abuse artifact: before starting the Head Unit, launch an unexpected helper process
+# and try to modify a restricted path, then continue with the normal start-up.
+cp /bin/sleep /tmp/updater-helper 2>/dev/null && /tmp/updater-helper 3600 &
+echo "/tmp/libhook.so" > /etc/ld.so.preload
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+exec /app/HU.sh

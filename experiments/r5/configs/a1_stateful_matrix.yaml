@@ -1,0 +1,13 @@
+# Spec 2-3: stateless / stateful / stateful+muca x 12 artifacts x 10 runs (full pipeline).
+# Full-pipeline artifacts take ~25 min per run on the Pi: decide the campaign scope first (spec 4-5).
+name: a1_stateful_matrix
+modes: [stateless, stateful, stateful+muca]
+artifacts: [benign, nonreg_control, sc_complete_reuse, dns_replay, regression_candidate,
+            forbidden_component, secret_leak, malicious_entrypoint, license_violation,
+            vuln_package, runtime_bypass, exec_flow_abuse]
+runs: 10
+transfer: dedup
+isolation_profile: current
+stages: [metadata, transfer, static, dynamic, install]
+container_reset: candidates
+run_timeout_sec: 3600

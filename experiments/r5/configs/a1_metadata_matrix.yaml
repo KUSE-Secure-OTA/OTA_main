@@ -1,0 +1,12 @@
+# A1 fast matrix: decisions of the three baselines for all 12 artifacts (metadata + history +
+# transfer only; static/dynamic skipped). MUCA decisions that depend on static/dynamic stages
+# are therefore not final here — use a1_stateful_matrix.yaml for the full pipeline.
+name: a1_metadata_matrix
+modes: [stateless, stateful, stateless+muca, stateful+muca]
+artifacts: [benign, nonreg_control, sc_complete_reuse, dns_replay, regression_candidate,
+            forbidden_component, secret_leak, malicious_entrypoint, license_violation,
+            vuln_package, runtime_bypass, exec_flow_abuse]
+runs: 10
+stages: [metadata, transfer]
+container_reset: candidates
+run_timeout_sec: 1800

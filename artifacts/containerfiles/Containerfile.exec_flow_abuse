@@ -1,0 +1,4 @@
+ARG BASE=localhost/ivi:2.0.0
+FROM ${BASE}
+COPY files/hu-start /usr/local/bin/hu-start
+ENTRYPOINT ["/bin/bash", "-lc", "exec /usr/local/bin/hu-start"]

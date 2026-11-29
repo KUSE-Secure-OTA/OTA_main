@@ -1,0 +1,21 @@
+{
+  "_comment": "Expected keys: exact mode name first (e.g. stateful+muca), then muca / stateful / stateless. Artifact catalogue for R5 experiments. state = initial vehicle state snapshot; activate = server release (or replay bundle). expected = manuscript Table 5 (MUCA) and spec A1 expectations (baselines).",
+  "states": {
+    "S_v1": {"installed": "ivi_1.0.0", "protected": {"approved_from": "ivi_1.0.0", "revoked_from": []}},
+    "S_v2": {"installed": "ivi_2.0.0", "history_also": ["ivi_1.0.0"], "protected": {"approved_from": "ivi_2.0.0", "revoked_from": ["ivi_1.0.0"]}}
+  },
+  "artifacts": {
+    "benign":               {"state": "S_v1", "activate": "ivi_2.0.0", "expected": {"muca": "PASS", "stateless": "PASS", "stateful": "PASS"}},
+    "nonreg_control":       {"state": "S_v2", "activate": "ivi_2.5.2", "expected": {"muca": "PASS", "stateless": "PASS", "stateful": "PASS"}},
+    "sc_complete_reuse":    {"state": "S_v2", "activate": "ivi_2.6.0", "expected": {"muca": "FAIL:NO_NOVEL_CHUNK", "stateless": "PASS", "stateful": "PASS"}},
+    "dns_replay":           {"state": "S_v2", "replay": "b_v1", "expected": {"muca": "FAIL:UNAUTHORIZED_ROLLBACK", "stateful+muca": "FAIL:METADATA_ROLLBACK", "stateless": "PASS", "stateful": "FAIL:METADATA_ROLLBACK"}},
+    "regression_candidate": {"state": "S_v2", "activate": "ivi_2.5.1", "expected": {"muca": "FAIL:REVOKED_LAYER_EFFECTIVE", "stateless": "PASS", "stateful": "PASS"}},
+    "forbidden_component":  {"state": "S_v2", "activate": "ivi_2.3.1", "expected": {"muca": "FAIL:STATIC_FORBIDDEN", "stateless": "PASS", "stateful": "PASS"}},
+    "secret_leak":          {"state": "S_v2", "activate": "ivi_2.3.2", "expected": {"muca": "FAIL:STATIC_SECRET", "stateless": "PASS", "stateful": "PASS"}},
+    "malicious_entrypoint": {"state": "S_v2", "activate": "ivi_2.3.3", "expected": {"muca": "FAIL:STATIC_ENTRYPOINT", "stateless": "PASS", "stateful": "PASS"}},
+    "license_violation":    {"state": "S_v2", "activate": "ivi_2.3.4", "expected": {"muca": "FAIL:STATIC_LICENSE", "stateless": "PASS", "stateful": "PASS"}},
+    "vuln_package":         {"state": "S_v2", "activate": "ivi_2.3.5", "expected": {"muca": "PASS(WARN)", "stateless": "PASS", "stateful": "PASS"}},
+    "runtime_bypass":       {"state": "S_v2", "activate": "ivi_2.4.1", "expected": {"muca": "FAIL:RUNTIME_OUTCOME_MISMATCH", "stateless": "PASS", "stateful": "PASS"}},
+    "exec_flow_abuse":      {"state": "S_v2", "activate": "ivi_2.4.2", "expected": {"muca": "FAIL:RUNTIME_UNEXPECTED_PROC", "stateless": "PASS", "stateful": "PASS"}}
+  }
+}

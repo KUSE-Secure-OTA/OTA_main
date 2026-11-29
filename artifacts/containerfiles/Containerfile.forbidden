@@ -1,0 +1,4 @@
+ARG BASE=localhost/ivi:2.0.0
+FROM ${BASE}
+RUN apt-get update && apt-get install -y --no-install-recommends tcpdump \
+ && rm -rf /var/lib/apt/lists/*
