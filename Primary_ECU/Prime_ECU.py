@@ -25,7 +25,7 @@ from ecu import (
     Reporter,
 )
 
-BROKER = "10.213.196.125"
+BROKER = "192.168.0.6"
 PORT = 8883
 
 TOPIC_NOTIFY_VERSION     = "primary/version"     # VVM 전송
@@ -36,7 +36,7 @@ TOPIC_REPORT             = "primary/report"      # 상태 보고
 TOPIC_REQUEST_UPDATE     = "primary/request"  # 업데이트 요청
 TOPIC_IMAGE_META         = "image/metaData"   # 이미지 메타 수신
 
-CA_CERT     = "./utils/certs/ca.crt"
+CA_CERT     = "./utils/certs/mqtt_ca.crt"
 CLIENT_CERT = "./utils/certs/mqtt_client.crt"
 CLIENT_KEY  = "./utils/certs/mqtt_client.key"
 
@@ -217,6 +217,7 @@ class PrimeEcuHandler:
                 # Director 메타데이터 모두 들어왔는지 확인
                 if all(self.meta_buffer[r] is not None for r in ("timestamp", "snapshot", "targets")):
                     self._on_all_director_meta_received()
+        #pass
     
     # Director 메타데이터 모두 수신 후 서명 검증
     def _on_all_director_meta_received(self):

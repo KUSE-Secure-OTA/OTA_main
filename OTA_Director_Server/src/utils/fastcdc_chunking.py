@@ -7,9 +7,9 @@ ROOT_DIR      = '../src_add'
 CHUNKS_DIR    = os.path.join(ROOT_DIR, 'chunks_storage')
 
 # FastCDC 파라미터
-AVG = 256 * 1024
-MIN = AVG // 2
-MAX = AVG * 2
+AVG = 1024 * 1024
+MIN = AVG // 4
+MAX = AVG * 4
 
 
 def ensure_dirs(*dirs: str) -> None:

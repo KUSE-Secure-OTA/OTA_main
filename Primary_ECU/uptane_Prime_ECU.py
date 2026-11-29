@@ -89,116 +89,117 @@ class PrimeEcuHandler:
 
     def on_message(self, client, userdata, msg):
         # Image Repository 메타데이터 수신
-        if msg.topic == TOPIC_IMAGE_META:
-            # Timestamp 메타 데이터 및 base url 구분
-            with measure("Image Metadata Verification", system_name=SYSTEM, test_case=TC):
-                try:
-                    timestamp_meta = json.loads(msg.payload.decode("utf-8"))
-                except Exception as e:
-                    print(f"[Prime ECU] invalid JSON on {msg.topic}: {e}")
-                    return
+        # if msg.topic == TOPIC_IMAGE_META:
+        #     # Timestamp 메타 데이터 및 base url 구분
+        #     with measure("Image Metadata Verification", system_name=SYSTEM, test_case=TC):
+        #         try:
+        #             timestamp_meta = json.loads(msg.payload.decode("utf-8"))
+        #         except Exception as e:
+        #             print(f"[Prime ECU] invalid JSON on {msg.topic}: {e}")
+        #             return
 
-                print("[Prime ECU] received image metadata\n")
+        #         print("[Prime ECU] received image metadata\n")
 
-                base_url = timestamp_meta["url"]
+        #         base_url = timestamp_meta["url"]
 
-                # Timestamp 메타데이터 검증 -> 유효시간 확인, snapshot 해시값 획득
-                #ok, s_hash = self.verify_metadata(timestamp_meta)
-                ok, s_hash = self.verifier.verify_metadata(timestamp_meta)
-                if not ok or s_hash is None:
-                    print("[FAIL] Timestamp metadata is not correct")
-                    return
+        #         # Timestamp 메타데이터 검증 -> 유효시간 확인, snapshot 해시값 획득
+        #         #ok, s_hash = self.verify_metadata(timestamp_meta)
+        #         ok, s_hash = self.verifier.verify_metadata(timestamp_meta)
+        #         if not ok or s_hash is None:
+        #             print("[FAIL] Timestamp metadata is not correct")
+        #             return
 
-                # Snapshot 메타데이터 GET
-                url = urljoin(base_url.rstrip('/') + "/", "meta/snapshot.json")
-                print(f"Downloading manifests from {url}")
-                response = requests.get(url, verify=False)
-                response.raise_for_status()
+        #         # Snapshot 메타데이터 GET
+        #         url = urljoin(base_url.rstrip('/') + "/", "meta/snapshot.json")
+        #         print(f"Downloading manifests from {url}")
+        #         response = requests.get(url, verify=False)
+        #         response.raise_for_status()
 
-                raw_snapshot_bytes = response.content 
-                snapshot_meta = response.json()
-                print("[Prime ECU] received Snapshot metadata\n")
+        #         raw_snapshot_bytes = response.content 
+        #         snapshot_meta = response.json()
+        #         print("[Prime ECU] received Snapshot metadata\n")
                 
-                # Snapshot 메타데이터 검증 -> timestamp 해시 정보와의 일치 확인, target 메타데이터 버전 정보 획득
-                # ok, target_version = self.verify_metadata(snapshot_meta, s_hash, snapshot_raw=raw_snapshot_bytes)
-                ok, target_version = self.verifier.verify_metadata(snapshot_meta, s_hash, snapshot_raw=raw_snapshot_bytes)
-                if not ok or target_version is None:
-                    print("[FAIL] Snapshot metadata is not correct")
-                    return
+        #         # Snapshot 메타데이터 검증 -> timestamp 해시 정보와의 일치 확인, target 메타데이터 버전 정보 획득
+        #         # ok, target_version = self.verify_metadata(snapshot_meta, s_hash, snapshot_raw=raw_snapshot_bytes)
+        #         ok, target_version = self.verifier.verify_metadata(snapshot_meta, s_hash, snapshot_raw=raw_snapshot_bytes)
+        #         if not ok or target_version is None:
+        #             print("[FAIL] Snapshot metadata is not correct")
+        #             return
 
-                # Target 메타데이터 GET
-                url = urljoin(base_url.rstrip('/') + "/", "meta/targets.json")
-                print(f"Downloading manifests from {url}")
-                response = requests.get(url, verify=False)
-                response.raise_for_status()
+        #         # Target 메타데이터 GET
+        #         url = urljoin(base_url.rstrip('/') + "/", "meta/targets.json")
+        #         print(f"Downloading manifests from {url}")
+        #         response = requests.get(url, verify=False)
+        #         response.raise_for_status()
 
-                # Target 메타데이터 검증
-                targets_meta = response.json()
-                print("[Prime ECU] received Target metadata\n")
-                # ok, targets = self.verify_metadata(targets_meta, target_version)
-                ok, targets = self.verifier.verify_metadata(targets_meta, target_version)
-                if not ok:
-                    print("[FAIL] Targets metadata is not correct")
-                    return
+        #         # Target 메타데이터 검증
+        #         targets_meta = response.json()
+        #         print("[Prime ECU] received Target metadata\n")
+        #         # ok, targets = self.verify_metadata(targets_meta, target_version)
+        #         ok, targets = self.verifier.verify_metadata(targets_meta, target_version)
+        #         if not ok:
+        #             print("[FAIL] Targets metadata is not correct")
+        #             return
 
-                print("[OK] All metadata verified successfully")
-                print(targets)
+        #         print("[OK] All metadata verified successfully")
+        #         print(targets)
 
-            # Director target의 이미지 해시와 Image target의 해시 교차 검증
-            with measure("Cross check metadatas", system_name=SYSTEM, test_case=TC):
-                update_images = self.verifier.hash_check("./meta/update_target.json", targets)
+        #     # Director target의 이미지 해시와 Image target의 해시 교차 검증
+        #     with measure("Cross check metadatas", system_name=SYSTEM, test_case=TC):
+        #         update_images = self.verifier.hash_check("./meta/update_target.json", targets)
 
-            # 메타데이터 검증 통과 여부 판단
-            if update_images is None:
-                print("[FAIL] Hash Check is failed")
+        #     # 메타데이터 검증 통과 여부 판단
+        #     if update_images is None:
+        #         print("[FAIL] Hash Check is failed")
                 
-            else:
-                print("[Primary ECU] Download a new chunks")
-                # 업데이트 이미지 재조립을 위한 manifest 및 chunk 다운로드
-                self.installer.download_image(update_images, base_url)
+        #     else:
+        #         print("[Primary ECU] Download a new chunks")
+        #         # 업데이트 이미지 재조립을 위한 manifest 및 chunk 다운로드
+        #         self.installer.download_image(update_images, base_url)
 
-            return
+        #     return
 
-        # Director Repository 메타데이터 수신
-        else:
-            try:
-                meta = json.loads(msg.payload.decode("utf-8"))
-            except Exception as e:
-                print(f"[Prime ECU] invalid JSON on {msg.topic}: {e}")
-                return
+        # # Director Repository 메타데이터 수신
+        # else:
+        #     try:
+        #         meta = json.loads(msg.payload.decode("utf-8"))
+        #     except Exception as e:
+        #         print(f"[Prime ECU] invalid JSON on {msg.topic}: {e}")
+        #         return
             
-            role = None
-            s_hash = None
-            target_version = None
-            targets = None
+        #     role = None
+        #     s_hash = None
+        #     target_version = None
+        #     targets = None
 
-            # 메타데이터 구분
-            if msg.topic == TOPIC_DIRECTOR_TIMESTAMP:
-                role = "timestamp"
-                print("[Prime ECU] received Director Timestamp metadata\n")
+        #     # 메타데이터 구분
+        #     if msg.topic == TOPIC_DIRECTOR_TIMESTAMP:
+        #         role = "timestamp"
+        #         print("[Prime ECU] received Director Timestamp metadata\n")
 
-            elif msg.topic == TOPIC_DIRECTOR_SNAPSHOT:
-                role = "snapshot"
-                print("[Prime ECU] received Director Snapshot metadata\n")
+        #     elif msg.topic == TOPIC_DIRECTOR_SNAPSHOT:
+        #         role = "snapshot"
+        #         print("[Prime ECU] received Director Snapshot metadata\n")
 
-            elif msg.topic == TOPIC_DIRECTOR_TARGETS:
-                role = "targets"
-                print("[Prime ECU] received Director Targets metadata\n")
+        #     elif msg.topic == TOPIC_DIRECTOR_TARGETS:
+        #         role = "targets"
+        #         print("[Prime ECU] received Director Targets metadata\n")
 
 
-            if role is not None:
-                try:
-                    meta = json.loads(msg.payload.decode("utf-8"))
-                except Exception as e:
-                    print(f"[Prime ECU] invalid JSON on {msg.topic}: {e}")
-                    return
+        #     if role is not None:
+        #         try:
+        #             meta = json.loads(msg.payload.decode("utf-8"))
+        #         except Exception as e:
+        #             print(f"[Prime ECU] invalid JSON on {msg.topic}: {e}")
+        #             return
 
-                self.meta_buffer[role] = meta
-                print(f"[Prime ECU] received {role} metadata")
+        #         self.meta_buffer[role] = meta
+        #         print(f"[Prime ECU] received {role} metadata")
 
-                # Director 메타데이터 모두 들어왔는지 확인
-                if all(self.meta_buffer[r] is not None for r in ("timestamp", "snapshot", "targets")):
-                    self._on_all_director_meta_received()
+        #         # Director 메타데이터 모두 들어왔는지 확인
+        #         if all(self.meta_buffer[r] is not None for r in ("timestamp", "snapshot", "targets")):
+        #             self._on_all_director_meta_received()
+        pass
     
     # Director 메타데이터 모두 수신 후 서명 검증
     def _on_all_director_meta_received(self):

@@ -2,12 +2,12 @@
   "signatures": [
     {
       "keyid": "64041165ce100b3fa9ce882b701811248b0a8133c2e72037a0dc620fbba6a133",
-      "sig": "buvtEANYrs1o42/TM9o6abc9p1yF91o3I/BMg41aPR51MpSipw2Y+rWB5IMoIedKsW5BL2QgLsGsdc8uG6IMTcW9TniWV2SlN70fHHz1VIVs8ik1qHxGjvzXiZRtM7r8AUVVx/YsoRRKMy58PKz1ruQUqH2B8+VIb3f5BW1g2Ut8vaM9Q8mDu8X9YOlMyNjbi0uUdtsbF5X2D0i5+/Tdpinm6hwSz51fWFvDhZ6aGcKqy6zUO0HrLM9MleJKPnCrMLFjmkuZ3mHAkJN+pdIOwDvQ2hlqfuyjBB/7uUdde7y9TQZk3+EXXNh5drUTa2I6WEg9i5MEuO9cNjCbdSPbww=="
+      "sig": "sSEXeFdrmLp+kfJWEmrT1Qc6J2xm57JcN/nWMY2T3v8HqzzrOzTv7aYFoptEN+UDY5JPQkxRlx9BqqmRCpK5biNT2hdHfq0gy+IO3HVEBO7TnQG+G0awvdCdQBDWYZ8gZX6obslJvS1/Lz3Nggg0KCaX7cUfgs2KXTebOALfTazKJDrqywtoJv1nqiHJQDQQjvpYvX9oPL1UQmGuoFaTTnAQDY6BVUqVqriDI9YnEzgKpi66QYFyKATtM1B8BNOO9EL4W2HgGuTYcSde4W5Fb3VIa7mj0H2b0cA8rdZH5/tqr05p281emh6y0D/5VyYavtRb9+tzpnoAdtHCqltIxA=="
     }
   ],
   "signed": {
     "_type": "root",
-    "expires": "2026-11-30T15:20:46Z",
+    "expires": "2026-12-28T15:35:31Z",
     "keys": {
       "64041165ce100b3fa9ce882b701811248b0a8133c2e72037a0dc620fbba6a133": {
         "keytype": "rsa",

@@ -68,41 +68,155 @@ class Installer:
 
     # Chunk 다운로드 및 재조립
     def download_chunk(self, update_images: List, base_url: str):
-        updated_ecu_versions = []
-        for t in update_images:
-            with measure("Download Chunks", system_name=SYSTEM, test_case=TC):
-                chunk_list = t["images"]["required_chunks"]
+        # updated_ecu_versions = []
+        # for t in update_images:
+        #     with measure("Download Chunks", system_name=SYSTEM, test_case=TC):
+        #         chunk_list = t["images"]["required_chunks"]
 
-                for c in chunk_list:
-                    url = self.build_image_chunk_url(base_url, c)
-                    out_path = f"./downloads/chunk_storage/{c}"
-                    print(f"[Primary ECU] GET:  {url}")
+        #         for c in chunk_list:
+        #             url = self.build_image_chunk_url(base_url, c)
+        #             out_path = f"./downloads/chunk_storage/{c}"
+        #             print(f"[Primary ECU] GET:  {url}")
 
-                    try:
-                        with requests.get(url, stream=True, verify=False) as response:
-                            response.raise_for_status()
-                            with open(out_path, "wb") as f:
-                                for chunk in response.iter_content(chunk_size=8192):
-                                    if chunk:
-                                        f.write(chunk)
-                        print(f"[OK] saved chunk -> {out_path}")
+        #             try:
+        #                 with requests.get(url, stream=True, verify=False) as response:
+        #                     response.raise_for_status()
+        #                     with open(out_path, "wb") as f:
+        #                         for chunk in response.iter_content(chunk_size=8192):
+        #                             if chunk:
+        #                                 f.write(chunk)
+        #                 print(f"[OK] saved chunk -> {out_path}")
                     
-                    except Exception as e:
-                        print(f"[FAIL] failed to download chunk {c} from {url}: {e}")
+        #             except Exception as e:
+        #                 print(f"[FAIL] failed to download chunk {c} from {url}: {e}")
 
-            # 재조립
-            with measure("Reassemble chunks", system_name=SYSTEM, test_case=TC):
-                image_name = t["images"]["image_name"]
-                manifest_path = f"./downloads/{image_name}.json"
-                oci_dir = f"./downloads/{image_name}"
+        #     # 재조립
+        #     with measure("Reassemble chunks", system_name=SYSTEM, test_case=TC):
+        #         image_name = t["images"]["image_name"]
+        #         manifest_path = f"./downloads/{image_name}.json"
+        #         oci_dir = f"./downloads/{image_name}"
 
-                metrics, tt = join_all_by_manifest(
-                    manifest_path,
-                    oci_dir,
-                    "./downloads/chunk_storage"
-                )
-                print(f"[Primary ECU] Reassembled (OCI-DIR): {oci_dir}")
+        #         metrics, tt = join_all_by_manifest(
+        #             manifest_path,
+        #             oci_dir,
+        #             "./downloads/chunk_storage"
+        #         )
+        #         print(f"[Primary ECU] Reassembled (OCI-DIR): {oci_dir}")
 
+        updated_ecu_versions = []
+
+        chunk_storage_dir = "./downloads/chunk_storage"
+        os.makedirs(chunk_storage_dir, exist_ok=True)
+
+        # 하나의 Session을 전체 chunk 다운로드 동안 유지
+        with requests.Session() as session:
+            adapter = HTTPAdapter(
+                pool_connections=1,
+                pool_maxsize=1,
+                max_retries=0,
+            )
+
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+
+            # 기존 동작을 유지하기 위한 설정입니다.
+            # 실제 환경에서는 verify=False 대신 CA 인증서를 지정하는 것이 권장됩니다.
+            session.verify = False
+
+            # 이미 다운로드한 chunk를 다시 받지 않기 위한 실행 중 캐시
+            downloaded_chunks = set()
+
+            for t in update_images:
+                failed_chunks = []
+
+                with measure(
+                    "Download Chunks",
+                    system_name=SYSTEM,
+                    test_case=TC,
+                ):
+                    chunk_list = t["images"]["required_chunks"]
+
+                    for c in chunk_list:
+                        # 동일 update_images 안에서 같은 chunk가 다시 등장한 경우
+                        if c in downloaded_chunks:
+                            print(
+                                f"[Primary ECU] Skip duplicated chunk: {c}"
+                            )
+                            continue
+
+                        url = self.build_image_chunk_url(base_url, c)
+                        out_path = os.path.join(chunk_storage_dir, c)
+                        temp_path = out_path + ".part"
+
+                        print(f"[Primary ECU] GET: {url}")
+
+                        try:
+                            with session.get(
+                                url,
+                                stream=True,
+                                timeout=(5, 60),
+                            ) as response:
+                                response.raise_for_status()
+
+                                with open(temp_path, "wb") as f:
+                                    for data in response.iter_content(
+                                        chunk_size=256 * 1024
+                                    ):
+                                        if data:
+                                            f.write(data)
+
+                            # 다운로드가 정상 완료된 경우에만 최종 파일로 변경
+                            os.replace(temp_path, out_path)
+
+                            downloaded_chunks.add(c)
+
+                            print(
+                                f"[OK] saved chunk -> {out_path}"
+                            )
+
+                        except Exception as e:
+                            failed_chunks.append(c)
+
+                            # 이번에 생성한 불완전 파일 제거
+                            if os.path.exists(temp_path):
+                                os.remove(temp_path)
+
+                            print(
+                                f"[FAIL] failed to download chunk "
+                                f"{c} from {url}: {e}"
+                            )
+
+                # 누락된 chunk가 있으면 해당 이미지를 재조립하지 않음
+                if failed_chunks:
+                    print(
+                        f"[FAIL] Reassembly skipped. "
+                        f"Missing chunks: {failed_chunks}"
+                    )
+                    continue
+
+                # 재조립
+                with measure(
+                    "Reassemble chunks",
+                    system_name=SYSTEM,
+                    test_case=TC,
+                ):
+                    image_name = t["images"]["image_name"]
+                    manifest_path = f"./downloads/{image_name}.json"
+                    oci_dir = f"./downloads/{image_name}"
+
+                    metrics, tt = join_all_by_manifest(
+                        manifest_path,
+                        oci_dir,
+                        chunk_storage_dir,
+                    )
+
+                    print(
+                        f"[Primary ECU] Reassembled "
+                        f"(OCI-DIR): {oci_dir}"
+                    )
+
+                #updated_ecu_versions.append(image_name)
+            
             # OCI DIR → OCI TAR 변환 (정적 검증 입력)
             archive_path = f"./downloads/{image_name}.tar"
 
