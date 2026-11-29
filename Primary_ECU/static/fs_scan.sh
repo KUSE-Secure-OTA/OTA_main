@@ -1,20 +1,14 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-IMAGE="localhost/seame_hu_app:1.0.0"
-OUTPUT="artifacts/fs_scan.log"
-ROOT="artifacts/fs_root"
+ARCHIVE_PATH="$1"
+if [[ ! -f "$ARCHIVE_PATH" ]]; then
+  echo "[!] Archive not found: $ARCHIVE_PATH" >&2
+  exit 1
+fi
 
-mkdir -p "$ROOT"
-
-echo "[+] Extracting container filesystem..."
-CID=$(podman create "$IMAGE")
-podman export "$CID" | tar -x -C "$ROOT"
-
-echo "[+] Running FS scan..."
-trivy fs "$ROOT" > "$OUTPUT"
-
-echo "[+] Cleaning temp container..."
-podman rm "$CID"
-
-echo "[✓] Filesystem scan complete → $OUTPUT"
+# IMPORTANT: Do NOT extract rootfs on vehicle.
+# Use image-level secret scanning to avoid huge overhead.
+trivy image --input "$ARCHIVE_PATH" \
+  --scanners secret \
+  --format json

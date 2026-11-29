@@ -29,7 +29,7 @@ class MQTTBus:
             keyfile=key_p,
             tls_version=ssl.PROTOCOL_TLSv1_2,
         )
-        self.client.tls_insecure_set(True)  # 검증 ON
+        self.client.tls_insecure_set(True)
 
     def _on_connect(self, client, userdata, flags, rc):
         log.info(f"MQTT connected rc={rc}")
@@ -69,5 +69,5 @@ class MQTTBus:
 
     def publish_meta(self, topic: str, role: str, data: dict):
         payload = json.dumps(data, separators=(",", ":"))
-        self.client.publish(topic, payload, qos=1, retain=False)
+        self.client.publish(topic, payload, qos=2, retain=False)
         log.info(f"Published {role} to {topic}")

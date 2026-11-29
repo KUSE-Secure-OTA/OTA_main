@@ -2,13 +2,13 @@
   "signatures": [
     {
       "keyid": "143a1d7d0d9a07155083f0fa3085035154c96044ea723896d7c6b8cba6b26fa2",
-      "sig": "7dJ2qjsbJ+mCx+b/bZB0XN1ylfhzIIlNrlWLOVQLxGk0bgUanvPsvJtmIMIhn2E/odxxNJ5ztcn/4RxPwBTwCw=="
+      "sig": "CeM1rK9d2+WQI57vE+TkeGG9YuKTUptk51K14K+u9mpGDxt2hQ3vsy1aoZ+rSlws/3LM24DVKt9HVR9MRRekBw=="
     }
   ],
   "signed": {
     "vin": "VIN-TEST-0001",
     "primary_ecu_serial": "primary0",
-    "expires": "2026-11-30T15:20:46Z",
+    "expires": "2027-10-10T15:16:47Z",
     "ecu_version": [
       {
         "ecu_serial": "ivi",

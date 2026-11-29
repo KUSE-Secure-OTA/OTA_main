@@ -2,21 +2,21 @@
   "signatures": [
     {
       "keyid": "507b54e2b4b3606dd011a9455f9fbc043b8cb71d9601e9b8d449aafab48bf10d",
-      "sig": "5acca6d41571b6078a9a196194c22232b89622af1eb773fce68bc151de8d241ff2e09d2b58469fd865d116d3d3e9fd307f0e2a078fe03410f0b59a7d347fc60d"
+      "sig": "5fc98019cecaef338dccf6f1108f5a6df38e76a77875dbdb7553bfc0d900794a9fb7e14b2b547f86f92f8d03fbbecccbaeded2ab8c976f529b09a4a6aefd6b03"
     }
   ],
   "signed": {
     "_type": "targets",
     "spec_version": "1.0.0",
-    "version": 22,
-    "expires": "2026-12-01T08:26:39Z",
+    "version": 4,
+    "expires": "2027-10-10T15:28:02Z",
     "targets": {
-      "ivi_2.0.0": {
+      "ivi_1.0.0": {
         "hashes": {
-          "sha256": "5b357d7f26afcee2ea354cdd8f813cd86f0291fa5e75f54db9f78c583235f6f7",
-          "sha512": "c026f0cd88496c7d3989fb78d7af0a4b01690d795da8c8609568547f7f2824e1db98e45ac2e356219378e96ed1aaf421299a1d0c1f4c91373b13383374febcf1"
+          "sha256": "7ccb6353d1aa5e20a1f180535574d3258b79b85b9a404b646c0ba6b511fa2076",
+          "sha512": "abf5e5268811df347a4cab123af7dde2c350b697bfafcd126b2474769807fd18901c8fcde7cad04555c1fad298a8ab0293c0ef68c60ccd53600e309a68d2ee5a"
         },
-        "length": 501955584
+        "length": 894963712
       }
     },
     "delegations": {

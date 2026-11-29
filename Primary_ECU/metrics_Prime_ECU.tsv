@@ -1,0 +1,25 @@
+ts	pid	entry	system	test_case	step	status	elapsed_ms	cpu_avg_pct	cpu_max_pct	rss_avg_mb	rss_max_mb	samples	err
+2025-12-29T01:43:35	45682	Prime_ECU	A	TC01	Director Metadata Verification	OK	200.70	0.00	0.00	32.33	32.33	1	
+2025-12-29T01:43:35	45682	Prime_ECU	A	TC01	Image Metadata Verification	OK	201.68	0.00	0.00	36.57	36.57	1	
+2025-12-29T01:43:36	45682	Prime_ECU	A	TC01	Cross check metadatas	OK	201.55	0.00	0.00	36.64	36.64	1	
+2025-12-29T01:43:39	45682	Prime_ECU	A	TC01	Download Chunks	OK	3610.75	62.87	69.90	37.08	37.08	18	
+2025-12-29T01:43:40	45682	Prime_ECU	A	TC01	Reassemble chunks	OK	401.69	49.80	99.60	38.40	39.71	2	
+2025-12-29T01:43:40	45682	Prime_ECU	A	TC01		OK	803.35	0.00	0.00	39.98	40.03	4	
+2026-07-07T05:41:15	6788	Prime_ECU			Director Metadata Verification	OK	200.74	4394.30	4394.30	32.06	32.06	1	
+2026-07-07T05:41:16	6788	Prime_ECU			Image Metadata Verification	OK	201.77	0.00	0.00	36.50	36.50	1	
+2026-07-07T05:43:48	6873	Prime_ECU			Director Metadata Verification	OK	200.63	0.00	0.00	32.18	32.18	1	
+2026-07-07T05:43:48	6873	Prime_ECU			Image Metadata Verification	OK	201.50	0.00	0.00	36.77	36.77	1	
+2026-07-07T05:43:48	6873	Prime_ECU			Cross check metadatas	OK	201.86	0.00	0.00	36.84	36.84	1	
+2026-07-07T05:43:52	6873	Prime_ECU			Download Chunks	OK	3610.23	62.62	69.90	37.29	37.29	18	
+2026-07-07T05:43:52	6873	Prime_ECU			Reassemble chunks	OK	401.78	49.75	99.50	38.73	40.16	2	
+2026-07-07T05:43:53	6873	Prime_ECU				OK	401.98	0.00	0.00	40.20	40.20	2	
+2026-10-10T23:57:24	9231	Prime_ECU			Director Metadata Verification	OK	201.27	0.00	0.00	32.32	32.32	1	
+2026-10-10T23:57:24	9231	Prime_ECU			Image Metadata Verification	OK	201.00	0.00	0.00	36.88	36.88	1	
+2026-10-10T23:57:25	9231	Prime_ECU			Cross check metadatas	OK	201.59	0.00	0.00	36.94	36.94	1	
+2026-10-10T23:57:30	9231	Prime_ECU			Download Chunks	OK	5618.43	33.82	64.90	37.39	37.39	28	
+2026-10-10T23:57:31	9231	Prime_ECU			Reassemble chunks	FAIL	201.63	0.00	0.00	37.41	37.41	1	FileNotFoundError: Chunk file not found: downloads/chunk_storage/b1f6134ac6ee983bf414439526e2d4a0cb3f2eb9e2219865ae888b1886c48979
+2026-10-11T00:00:14	10288	Prime_ECU			Director Metadata Verification	OK	201.34	0.00	0.00	32.22	32.22	1	
+2026-10-11T00:00:14	10288	Prime_ECU			Image Metadata Verification	OK	201.72	0.00	0.00	36.86	36.86	1	
+2026-10-11T00:00:14	10288	Prime_ECU			Cross check metadatas	OK	201.17	0.00	0.00	36.92	36.92	1	
+2026-10-11T00:00:20	10288	Prime_ECU			Download Chunks	OK	5014.04	36.91	64.90	37.37	37.37	25	
+2026-10-11T00:00:20	10288	Prime_ECU			Reassemble chunks	FAIL	201.99	0.00	0.00	37.38	37.38	1	FileNotFoundError: Chunk file not found: downloads/chunk_storage/b1f6134ac6ee983bf414439526e2d4a0cb3f2eb9e2219865ae888b1886c48979
