@@ -23,7 +23,8 @@ Thumbs.db
 
 
 # OTA Artifacts 
-artifacts/
+/artifacts/out/
+/artifacts/artifacts.env
 downloads/
 chunk_storage/
 fs_root/
@@ -62,5 +63,32 @@ root_keys/
 # Runtime Generated Data
 Primary_ECU/downloads/
 OTA_Director_Server/src_add/stage/*
-!OTA_Director_Server/src_add/stage/.gitkeepOTA_Director_Server/src_add/**/*.tar
+!OTA_Director_Server/src_add/stage/.gitkeep
+OTA_Director_Server/src_add/**/*.tar
 OTA_Director_Server/src_add/*.tar
+
+
+# ---- R5 ----
+.venv/
+config/muca.env
+!deploy/mosquitto/mosquitto.conf
+deploy/mosquitto/certs/
+deploy/mosquitto/data/
+OTA_Director_Server/Image_Repo/chunks_storage/
+OTA_Director_Server/Image_Repo/image_storage/
+OTA_Director_Server/Image_Repo/catalog.json
+OTA_Director_Server/Image_Repo/active.json
+OTA_Director_Server/Image_Repo/replay/
+OTA_Director_Server/Image_Repo/.ingest_*/
+Director/meta/rollback_authorizations.json
+Primary_ECU/state/
+Primary_ECU/static_out/
+Primary_ECU/metrics_*.tsv
+experiments/r5/results/raw/
+experiments/r5/states/
+artifacts/out/
+logs/
+*.tsv.lock
+dist/
+Primary_ECU/vvm.factory.json
+!Primary_ECU/dynamic/inputs/*.key

@@ -1,0 +1,4 @@
+-r server.txt
+-r vehicle.txt
+pyyaml>=6
+pytest>=7

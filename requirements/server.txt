@@ -1,0 +1,8 @@
+# Server (Director, Image repository, watchdog). Versions verified on 2026-11-30.
+paho-mqtt>=2.0,<3
+flask>=2.2
+watchdog>=3.0
+fastcdc>=1.5
+cryptography>=41
+ecdsa>=0.18
+requests>=2.28

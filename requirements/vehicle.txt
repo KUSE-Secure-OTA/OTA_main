@@ -1,0 +1,7 @@
+# Vehicle (Primary ECU on Raspberry Pi 5). System packages needed separately: podman, trivy.
+paho-mqtt>=2.0,<3
+cryptography>=41
+requests>=2.28
+psutil>=5.9
+fastcdc>=1.5
+backports.zoneinfo; python_version < "3.9"

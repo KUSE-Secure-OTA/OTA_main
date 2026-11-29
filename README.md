@@ -1,3 +1,7 @@
+> **R5 (r5-revision)**: 실험 환경 실행 절차는 [docs/r5/RUNBOOK.md](docs/r5/RUNBOOK.md),
+> 원고와 맞춘 변경 내역은 [docs/r5/CHANGES_R5.md](docs/r5/CHANGES_R5.md)를 본다.
+> IP·인증서·모드 설정은 `config/muca.env`로 옮겨졌으므로 아래의 "IP 수정" 절차는 더 이상 필요 없다.
+
 # Secure OTA System Setup & Execution Guide
 
 본 문서는 **국민대학교 자동차융합대학 차량보안동아리 KUSE 2025-2  
