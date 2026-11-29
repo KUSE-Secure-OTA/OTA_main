@@ -1,3 +1,4 @@
+from . import vconfig  # noqa: F401  (must be first: puts muca_common on sys.path, loads config/muca.env)
 from .updater import Updater, UpdateRequest
 from .verifier import Verifier
 from .installer import Installer

@@ -8,6 +8,9 @@ if [[ ! -f "$ARCHIVE_PATH" ]]; then
 fi
 
 # Vulnerability scan (JSON). Policy will WARN only.
-trivy image --input "$ARCHIVE_PATH" \
+# TRIVY_EXTRA_ARGS (e.g. "--skip-db-update --skip-java-db-update --cache-dir /path") is empty by default
+# so the pre-R5 invocation is unchanged unless the experiment config sets it.
+# shellcheck disable=SC2086
+trivy image ${TRIVY_EXTRA_ARGS:-} --input "$ARCHIVE_PATH" \
   --scanners vuln \
   --format json

@@ -1,278 +1,175 @@
-from dataclasses import dataclass
-from typing import Optional, Union, Dict, Any, List, Tuple
-from pathlib import Path
-import hashlib, json, os, binascii
+"""Vehicle-side Uptane metadata verification (manuscript III-A, V-A2).
 
-from manage_meta import read_root, verify_multi_signature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from datetime import datetime, timedelta, timezone
+Checks performed (both baseline modes and MUCA):
+  Director : signature threshold per role, expiration, timestamp->snapshot->targets
+             version links, binding (VIN and ECU identifiers of this vehicle)
+  Image    : timestamp (signature, expiration) -> snapshot (hash/length from timestamp,
+             signature, expiration, version) -> targets (signature, expiration, version
+             from snapshot)
+  Cross-repository: every Director target exists in Image targets with identical
+             sha256, sha512 and length
+  Delegated Targets (CCM, MUCA only): signature by the delegated role keys listed in the
+             verified Image targets, expiration, image binding
+
+Every failure raises :class:`MetadataError` with a reason code used in the result log.
+Persistent trusted state (stateful baseline) is handled separately in trusted_store.py.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from muca_common import crypto
+from muca_common.canon import canonical_json_bytes
 
 JsonMeta = Dict[str, Any]
 
+
+class MetadataError(Exception):
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}")
+        self.reason = reason
+        self.detail = detail
+
+
 @dataclass
-class VerifyResult:
+class VerifyResult:  # kept for compatibility with ecu/updater.py
     ok: bool
     reason: Optional[str] = None
 
+
+def parse_time(s: str) -> datetime:
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def signed_digest(meta: JsonMeta) -> str:
+    return hashlib.sha256(canonical_json_bytes(meta["signed"])).hexdigest()
+
+
 class Verifier:
-    def __init__(self, director_root_path: str = "./root.json"):
-        if not os.path.exists(director_root_path):
-            raise FileNotFoundError(f"director root not found: {director_root_path}")
+    def __init__(self, director_root_path: str | Path = "./root.json", image_root_path: str | Path = "./meta/root.json",
+                 now_fn=None):
+        self.director_root = json.loads(Path(director_root_path).read_text(encoding="utf-8"))
+        self.image_root = json.loads(Path(image_root_path).read_text(encoding="utf-8"))
+        self.keydb_director = crypto.keydb_from_root(self.director_root)
+        self.keydb_image = crypto.keydb_from_root(self.image_root)
+        self._now = now_fn or (lambda: datetime.now(timezone.utc))
+        # Root metadata is provisioned locally; verify its self-signature once.
+        for name, root, kdb in (("director", self.director_root, self.keydb_director),
+                                ("image", self.image_root, self.keydb_image)):
+            self._check_role(root, kdb, "root", name)
 
-        with open(director_root_path, "r", encoding="utf-8") as f:
-            root_meta = json.load(f)
-
-        self.keydb = read_root(root_meta)  # 역할별 keyid / threshold 정보 포함
-
-    # Image에서 받을 때 쓰는 거인듯. 지금은 필요 없음.
-    # def quick_hash_check(self, file_path: str, expected_sha256: str):
-    #     h = hashlib.sha256()
-    #     with open(file_path, "rb") as f:
-    #         for chunk in iter(lambda: f.read(1024 * 1024), b""):
-    #             h.update(chunk)
-    #     got = h.hexdigest()
-    #     if got.lower() != expected_sha256.lower():
-    #         raise ValueError(f"sha256 mismatch: expected={expected_sha256} got={got}")
-
-    def canonical_json_bytes(self, obj: Any) -> bytes:
-        return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-    def parse_timestamp_datetime(self, dt_str: str) -> datetime:
-        """
-        TUF 스타일의 expires 문자열(예: '2025-11-27T12:34:56Z')을
-        timezone-aware datetime(UTC)로 변환.
-        """
-        # 뒤에 'Z'가 붙어 있으면 +00:00 으로 바꿔서 fromisoformat에 먹인다.
-        if dt_str.endswith("Z"):
-            dt_str = dt_str[:-1] + "+00:00"
-        return datetime.fromisoformat(dt_str)
-    
-    def load_root_key_by_keyid(self, root_path: str, keyid: str) -> Dict[str, Any]:
-        """
-        root.json에서 keyid로 key 객체를 찾아 반환.
-        """
-        with open(root_path, "r", encoding="utf-8") as f:
-            root_doc = json.load(f)
-
-        signed = root_doc["signed"]
-        keys = signed["keys"]  # { keyid: keyobj }
-
-        if keyid not in keys:
-            raise KeyError(f"[!] root.json에 keyid={keyid} 가 존재하지 않습니다.")
-
-        return keys[keyid]
-    
-    def ed25519_verify_hex(self, pub_hex: str, data: bytes, sig_hex: str) -> None:
-        """
-        pub_hex(32바이트 Ed25519 공개키 hex)와 sig_hex(서명 hex)를 이용해 검증.
-        검증 실패 시 InvalidSignature 예외 발생.
-        """
-        pub_bytes = binascii.unhexlify(pub_hex)
-        sig_bytes = binascii.unhexlify(sig_hex)
-
-        pub = Ed25519PublicKey.from_public_bytes(pub_bytes)
-        pub.verify(sig_bytes, data)  # 예외 없으면 검증 성공
-
-    def verity_timestamp(self, signed_obj):
-        # 만료 시간(expires) 검증
-        expires_str = signed_obj.get("expires")
-        if not expires_str:
-            raise RuntimeError("[!] timestamp.signed.expires 필드가 없습니다.")
-
-        expires_dt = self.parse_timestamp_datetime(expires_str)
-
-        # 보통 TUF 메타데이터는 UTC 기준이므로 UTC now 사용
-        now = datetime.now(timezone.utc)
-
-        if now >= expires_dt:
-            print(
-                f"[!] timestamp 메타데이터 만료됨: "
-                f"expires={expires_dt.isoformat()}, now={now.isoformat()}"
-            )
-            return False
-
-        print("[*] timestamp 서명 및 만료 시간 검증 성공 (유효 기간 내)")
-        return True
-
-    
-    def verify_metadata(self, meta: dict,
-                        s_hash: Optional[str] = None, 
-                        target_ver: Optional[int] = None,
-                        snapshot_raw: Optional[bytes] = None) -> Tuple[bool, Optional[Any]]:
-        # Verify a signature
-        signatures = meta.get("signatures", [])
-        if not signatures:
-            raise RuntimeError("[!] timestamp.json에 signatures가 없습니다.")
-        
-        sig_entry = signatures[0]
-        keyid = sig_entry["keyid"]
-        sig_hex = sig_entry["sig"]
-
-        keyobj = self.load_root_key_by_keyid("./meta/root.json", keyid)
-
-        if keyobj.get("keytype") != "ed25519":
-            raise RuntimeError(
-                f"[!] keyid={keyid} 의 keytype이 ed25519가 아닙니다: {keyobj.get('keytype')}"
-            )
-        
-        pub_hex = keyobj.get("keyval", {}).get("public")
-        if not pub_hex:
-            raise RuntimeError(f"[!] keyid={keyid} 의 keyval.public 이 비어 있습니다.")
-        
-        signed_obj = meta["signed"]
-        payload = self.canonical_json_bytes(signed_obj)
-
+    # ------------------------------------------------------------------ helpers
+    def _check_role(self, meta: JsonMeta, keydb: Dict[str, Any], role: str, repo: str) -> None:
+        signed = meta.get("signed") or {}
+        if signed.get("_type") != role:
+            raise MetadataError("METADATA_TYPE", f"{repo} {role}: _type={signed.get('_type')}")
         try:
-            self.ed25519_verify_hex(pub_hex, payload, sig_hex)
+            crypto.verify_role(meta, keydb, role)
+        except crypto.SignatureError as e:
+            raise MetadataError("METADATA_SIGNATURE", f"{repo} {e}")
+        exp = signed.get("expires")
+        if not exp:
+            raise MetadataError("METADATA_EXPIRED", f"{repo} {role}: no expires")
+        if self._now() >= parse_time(exp):
+            raise MetadataError("METADATA_EXPIRED", f"{repo} {role}: expired at {exp}")
 
-        except Exception as e:
-            print(f"[!] timestamp 서명 검증 실패: {e}")
-            return False, None
-        
-        meta_type = signed_obj.get("_type")
+    # ------------------------------------------------------------------ Director
+    def verify_director(self, timestamp: JsonMeta, snapshot: JsonMeta, targets: JsonMeta,
+                        vin: str, ecu_serials: Iterable[str]) -> List[Dict[str, Any]]:
+        kdb = self.keydb_director
+        self._check_role(timestamp, kdb, "timestamp", "director")
+        self._check_role(snapshot, kdb, "snapshot", "director")
+        self._check_role(targets, kdb, "targets", "director")
 
-        # 메타데이터 타입별 검증
-        if meta_type == "timestamp":
-            if not self.verity_timestamp(signed_obj):
-                print("[FAIL] Timestamp is not correct")
-                return False, None
+        snap_ref = (timestamp["signed"].get("meta") or {}).get("snapshot.json") or {}
+        if snap_ref.get("version") != snapshot["signed"].get("version"):
+            raise MetadataError("METADATA_VERSION_LINK",
+                                f"director timestamp->snapshot {snap_ref.get('version')} != {snapshot['signed'].get('version')}")
+        tgt_ref = (snapshot["signed"].get("meta") or {}).get("targets.json") or {}
+        if tgt_ref.get("version") != targets["signed"].get("version"):
+            raise MetadataError("METADATA_VERSION_LINK",
+                                f"director snapshot->targets {tgt_ref.get('version')} != {targets['signed'].get('version')}")
 
-            signed_meta = signed_obj.get("meta", {})
+        t_vin = targets["signed"].get("vin")
+        if t_vin is not None and t_vin != vin:
+            raise MetadataError("METADATA_BINDING", f"targets for vin={t_vin}, this vehicle is {vin}")
+        serials = set(ecu_serials)
+        tlist = targets["signed"].get("targets") or []
+        for t in tlist:
+            if t.get("ecu") not in serials:
+                raise MetadataError("METADATA_BINDING", f"target for unknown ECU '{t.get('ecu')}'")
+        return tlist
 
-            try:
-                s_hash_val = signed_meta["snapshot.json"]["hashes"]["sha256"]
-            except KeyError:
-                print("[FAIL] timestamp.meta에 snapshot.json 해시가 없습니다.")
-                return False, None
+    # ------------------------------------------------------------------ Image repository
+    def verify_image(self, timestamp: JsonMeta, fetch) -> Tuple[JsonMeta, JsonMeta, JsonMeta]:
+        """``fetch(path) -> bytes`` downloads metadata from the Image repository."""
+        kdb = self.keydb_image
+        self._check_role(timestamp, kdb, "timestamp", "image")
+        ref = (timestamp["signed"].get("meta") or {}).get("snapshot.json") or {}
 
-            return True, s_hash_val
-        
-        elif meta_type == "snapshot":
-            if s_hash is None:
-                print("[FAIL] snapshot 검증에 필요한 s_hash가 없습니다.")
-                return False, None
+        raw_snapshot = fetch("meta/snapshot.json")
+        hashes = ref.get("hashes") or {}
+        if "sha256" not in hashes:
+            raise MetadataError("METADATA_HASH_MISMATCH", "image timestamp has no snapshot hash")
+        if hashlib.sha256(raw_snapshot).hexdigest() != hashes["sha256"]:
+            raise MetadataError("METADATA_HASH_MISMATCH", "image snapshot sha256 differs from timestamp")
+        if "length" in ref and ref["length"] != len(raw_snapshot):
+            raise MetadataError("METADATA_HASH_MISMATCH", "image snapshot length differs from timestamp")
+        snapshot = json.loads(raw_snapshot)
+        self._check_role(snapshot, kdb, "snapshot", "image")
+        if "version" in ref and ref["version"] != snapshot["signed"].get("version"):
+            raise MetadataError("METADATA_VERSION_LINK", "image timestamp->snapshot version")
 
-            sha = hashlib.sha256(snapshot_raw).hexdigest()
+        targets = json.loads(fetch("meta/targets.json"))
+        self._check_role(targets, kdb, "targets", "image")
+        tref = (snapshot["signed"].get("meta") or {}).get("targets.json") or {}
+        if tref.get("version") != targets["signed"].get("version"):
+            raise MetadataError("METADATA_VERSION_LINK",
+                                f"image snapshot->targets {tref.get('version')} != {targets['signed'].get('version')}")
+        return timestamp, snapshot, targets
 
-            if sha != s_hash:
-                print("[FAIL] Snapshot hash mismatch")
-                print(f"expected: {s_hash}")
-                print(f"actual  : {sha}")
-                return False, None
+    # ------------------------------------------------------------------ cross check
+    @staticmethod
+    def cross_check(director_targets: List[Dict[str, Any]], image_targets: JsonMeta) -> List[Dict[str, Any]]:
+        img = image_targets["signed"].get("targets") or {}
+        for t in director_targets:
+            name = t["images"]["image_name"]
+            d_info = t["images"]["image_info"]
+            i_info = img.get(name)
+            if i_info is None:
+                raise MetadataError("CROSS_CHECK_MISMATCH", f"{name} not in Image targets")
+            for alg in ("sha256", "sha512"):
+                if d_info["hashes"].get(alg) != i_info["hashes"].get(alg):
+                    raise MetadataError("CROSS_CHECK_MISMATCH", f"{name} {alg} differs")
+            if d_info.get("length") != i_info.get("length"):
+                raise MetadataError("CROSS_CHECK_MISMATCH", f"{name} length differs")
+        return director_targets
 
-            signed_meta = signed_obj.get("meta", {})
-            try:
-                target_ver_val = signed_meta["targets.json"]["version"]
-            except KeyError:
-                print("[FAIL] snapshot.meta에 targets.json version이 없습니다.")
-                return False, None
-
-            return True, target_ver_val
-
-        elif meta_type == "targets":
-            # target_ver를 가지고 버전 일관성 체크를 하고 싶으면 여기서 추가
-            targets_val = signed_obj.get("targets")
-            return True, targets_val
-
-        # 그 외 타입은 단순히 서명만 성공한 것으로 처리
-        return True, None
-    
-    
-    # Image 및 Director Target 메타데이터 교차 검증
-    def hash_check(self, update_path: str, image_target: JsonMeta) -> List:
-        with open(update_path, "r", encoding="utf-8") as f:
-            update_meta = json.load(f)
-
-        update_data = update_meta.get("signed")
-        update_targets = update_data["targets"]
-
-        h_check = False
-        update_image = []
-
-        for target in update_targets:
-            h_check = False
-
-            update_name = target["images"]["image_name"]
-            sha_256 = target["images"]["image_info"]["hashes"]["sha256"]
-            sha_512 = target["images"]["image_info"]["hashes"]["sha512"]
-
-            if sha_256 == image_target[update_name]["hashes"]["sha256"]:
-                h_check = True
-            else:
-                h_check = False
-
-            if sha_512 == image_target[update_name]["hashes"]["sha512"]:
-                h_check = True
-            else:
-                h_check = False
-
-        if h_check:
-            print("[Primary ECU] Update target hash is correct with Image target")
-            return update_targets
-        else:
-            print("[FAIL] Update target hash is different with Image target")
-            return update_image
-
-    
-    def verify_director_chain(self, timestamp: JsonMeta, snapshot: JsonMeta, targets: JsonMeta) -> VerifyResult:
-        """
-        Director의 메타데이터 순차 검증
-        """
+    # ------------------------------------------------------------------ delegated CCM
+    def verify_ccm(self, ccm: JsonMeta, image_targets: JsonMeta, role: str, image_name: str) -> JsonMeta:
+        deleg = image_targets["signed"].get("delegations") or {}
+        r = next((x for x in deleg.get("roles") or [] if x.get("name") == role), None)
+        if r is None:
+            raise MetadataError("CCM_SIGNATURE", f"no delegated role '{role}' in Image targets")
+        keys = {kid: {"keytype": k.get("keytype"), "public": k["keyval"]["public"]}
+                for kid, k in (deleg.get("keys") or {}).items()}
         try:
-            # 역할/타입 정합성
-            if timestamp["signed"].get("_type") != "timestamp":
-                raise ValueError("Timestamp metadata _type mismatch")
-            if snapshot["signed"].get("_type") != "snapshot":
-                raise ValueError("Snapshot metadata _type mismatch")
-            if targets["signed"].get("_type") != "targets":
-                raise ValueError("Targets metadata _type mismatch")
-
-            # 1) timestamp / snapshot / targets 서명 검증
-            self._verify_signature(timestamp)
-            self._verify_signature(snapshot)
-            self._verify_signature(targets)
-
-            # 2) 버전 연결 규칙 체크
-            # timestamp → snapshot
-            snap_ver_ref = next(iter(timestamp["signed"]["meta"].values()))["version"]
-            if snap_ver_ref != snapshot["signed"]["version"]:
-                raise ValueError(f"timestamp->snapshot version mismatch: {snap_ver_ref} != {snapshot['signed']['version']}")
-
-            # snapshot → targets
-            tgt_ver_ref = next(iter(snapshot["signed"]["meta"].values()))["version"]
-            if tgt_ver_ref != targets["signed"]["version"]:
-                raise ValueError(f"snapshot->targets version mismatch: {tgt_ver_ref} != {targets['signed']['version']}")
-
-            out = Path("./meta/update_target.json")
-            out.write_text(json.dumps(targets, ensure_ascii=False, indent=2), encoding="utf-8")
-            
-            return VerifyResult(ok=True)
-
-        except Exception as e:
-            return VerifyResult(ok=False, reason=str(e))
-        
-    def _verify_signature(self, meta: JsonMeta):
-        verify_multi_signature(meta, self.keydb)
-
-    # def verify_with_meta(self, meta_in: Union[JsonLike, PathLike], image_path: str) -> VerifyResult:
-    #     """
-    #     meta_in: dict 또는 파일 경로 어느 쪽도 허용.
-    #     - root 메타면 read_root()로 공개키를 파일로 내리고 verify_multi_signature() 수행
-    #     - 비-루트 메타도 signature(s) 필드만 있으면 verify_multi_signature() 호출 가능
-    #     이미지 해시는 Updater 단계에서 expected_sha256로 이미 빠른 검증을 함.
-    #     """
-    #     try:
-    #         meta = _as_dict(meta_in)
-    #         meta = _normalize_signatures(meta)
-
-    #         mtype = meta.get("signed", {}).get("_type")
-    #         if mtype == "root":
-    #             key_info = read_root(meta)          # manage_meta는 dict 기대
-    #             verify_multi_signature(meta, key_info)
-    #         else:
-    #             # 필요 시 비-루트에 대한 key_info 설계/확장 가능
-    #             verify_multi_signature(meta, {})
-
-    #         return VerifyResult(ok=True)
-    #     except Exception as e:
-    #         return VerifyResult(ok=False, reason=str(e))
+            crypto.verify_threshold(ccm, keys, r.get("keyids") or [], int(r.get("threshold", 1)), f"delegated {role}")
+        except crypto.SignatureError as e:
+            raise MetadataError("CCM_SIGNATURE", str(e))
+        s = ccm.get("signed") or {}
+        if s.get("expires") and self._now() >= parse_time(s["expires"]):
+            raise MetadataError("METADATA_EXPIRED", f"CCM {image_name} expired")
+        if s.get("image") not in (None, image_name):
+            raise MetadataError("CCM_BINDING", f"CCM describes {s.get('image')}, target is {image_name}")
+        if not isinstance(s.get("chunks"), dict):
+            raise MetadataError("CCM_FORMAT", "CCM has no chunks map")
+        return ccm

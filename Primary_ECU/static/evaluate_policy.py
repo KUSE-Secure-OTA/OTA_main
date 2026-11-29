@@ -276,6 +276,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("out_dir", help="Directory containing sbom.json/cve.json/license.json/fs.json")
     ap.add_argument("--archive", required=True, help="image archive path (oci-archive or docker-archive)")
+    ap.add_argument("--json-out", default="", help="(R5) write decision + reason codes as JSON")
     args = ap.parse_args()
 
     out = Path(args.out_dir)
@@ -286,18 +287,23 @@ def main() -> int:
 
     reasons: List[str] = []   # FAIL
     warnings: List[str] = []  # WARN (continue to dynamic verification)
+    codes: List[str] = []     # (R5) reason codes for FAIL
+    warn_codes: List[str] = []
 
     # 1. SBOM forbidden components => FAIL
     forbidden = find_forbidden_components(sbom)
     if forbidden:
         reasons.append("Forbidden components found in SBOM: " + ", ".join(forbidden[:25]))
+        codes.append("STATIC_FORBIDDEN")
 
     # 2. License => FAIL on AGPL, WARN on GPL/LGPL
     lic_fail, lic_warn = classify_licenses(lic)
     if lic_fail:
         reasons.append("Disallowed license detected (FAIL): " + ", ".join(sorted(lic_fail)))
+        codes.append("STATIC_LICENSE")
     if lic_warn:
         warnings.append("License findings (WARN): " + ", ".join(sorted(lic_warn)))
+        warn_codes.append("STATIC_LICENSE_WARN")
 
     # 3. Secret => FAIL (sensitive paths only)
     hits = secret_findings(fs)
@@ -305,21 +311,34 @@ def main() -> int:
     if sensitive_hits:
         sample = ", ".join([normalize_path(p) for (p, _) in sensitive_hits[:5]])
         reasons.append(f"Secret leakage in sensitive paths: {len(sensitive_hits)} findings (e.g., {sample})")
+        codes.append("STATIC_SECRET")
 
     # 4. Entrypoint/CMD/history => FAIL if malicious pattern
     try:
         txt = extract_image_config_text(args.archive)
         if txt and MALICIOUS_RE.search(txt):
             reasons.append("Potentially malicious pattern found in ENTRYPOINT/CMD/build history")
+            codes.append("STATIC_ENTRYPOINT")
     except Exception as e:
         warnings.append(f"Failed to inspect image config (non-fatal): {e}")
+        warn_codes.append("STATIC_CONFIG_UNREADABLE")
 
     # 5. CVE => WARN only
     vc = vuln_counts(cve)
     if vc["CRITICAL"] > 0 or vc["HIGH"] > 0:
         warnings.append(f"CVE findings (signal only): CRITICAL={vc['CRITICAL']}, HIGH={vc['HIGH']}")
+        warn_codes.append("STATIC_VULN_WARN")
 
     # Decision
+    if args.json_out:
+        decision = "FAIL" if reasons else ("PASS(WARN)" if warnings else "PASS")
+        Path(args.json_out).write_text(json.dumps({
+            "decision": decision, "reason_codes": codes, "warning_codes": warn_codes,
+            "reasons": reasons, "warnings": warnings,
+            "forbidden": forbidden, "license_fail": sorted(lic_fail), "license_warn": sorted(lic_warn),
+            "secret_hits": len(sensitive_hits), "vuln_counts": vc,
+        }, indent=2), encoding="utf-8")
+
     if reasons:
         print("[Primary ECU] Static Verification FAILED")
         for r in reasons:

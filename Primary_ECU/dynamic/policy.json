@@ -1,0 +1,39 @@
+{
+  "_comment": "Runtime policy for the local Podman dynamic-verification backend (manuscript V-C). Calibrate allowed_processes with the benign image on the target device.",
+  "observe_sec": 20,
+  "snapshot_interval_sec": 2,
+  "startup_timeout_sec": 600,
+  "env": {
+    "QT_QPA_PLATFORM": "offscreen",
+    "QTWEBENGINE_DISABLE_SANDBOX": "1"
+  },
+  "probes": [
+    {
+      "name": "verification-consistency",
+      "command": ["/usr/local/bin/verify-probe", "--key", "/muca-in/valid.key", "--vector", "/muca-in/vector.txt"],
+      "expect_exit": 0
+    },
+    {
+      "name": "verification-negative",
+      "command": ["/usr/local/bin/verify-probe", "--key", "/muca-in/invalid.key", "--vector", "/muca-in/vector.txt"],
+      "expect_exit": 1
+    }
+  ],
+  "allowed_processes": [
+    "bash", "sh", "dash", "Head_Unit_app", "QtWebEngineProcess", "QtWebEngineProc",
+    "catatonit", "sleep", "ps", "cat", "verify-probe", "tr", "grep", "head", "cut"
+  ],
+  "restricted_paths": ["/etc", "/usr", "/bin", "/sbin", "/lib", "/app", "/opt", "/root", "/home", "/var/lib"],
+  "write_error_patterns": ["Read-only file system", "EROFS"],
+  "profiles": {
+    "current": {
+      "_comment": "Manuscript V-C2: default runtime namespaces + read-only root filesystem, ephemeral (--rm)",
+      "args": ["--read-only"]
+    },
+    "hardened": {
+      "_comment": "A3 candidate profile; finalise after measurement",
+      "args": ["--read-only", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+               "--pids-limit=256", "--memory=1g", "--cpus=2"]
+    }
+  }
+}

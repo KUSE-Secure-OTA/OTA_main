@@ -58,6 +58,9 @@ _FIELDS = [
     "rss_max_mb",
     "samples",
     "err",
+    "sys_cpu_avg_pct",
+    "sys_mem_used_avg_mb",
+    "sys_mem_used_max_mb",
 ]
 
 def _ensure_header(path: str):
@@ -153,6 +156,43 @@ class _SamplerTree:
         }
 
 
+class _SysSampler:
+    """(R5, opt-in with MUCA_METRICS_SYSTEM=1) system-wide CPU% and used memory,
+    sampled in the same interval as the process sampler."""
+
+    def __init__(self, interval_sec: float):
+        self.enabled = os.environ.get("MUCA_METRICS_SYSTEM", "0") == "1"
+        self.interval_sec = max(interval_sec, 0.05)
+        self._stop = threading.Event()
+        self.cpu, self.mem = [], []
+        self._t = None
+
+    def start(self):
+        if not self.enabled:
+            return
+        psutil.cpu_percent(interval=None)
+        self._t = threading.Thread(target=self._run, daemon=True)
+        self._t.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            time.sleep(self.interval_sec)
+            self.cpu.append(psutil.cpu_percent(interval=None))
+            self.mem.append(psutil.virtual_memory().used / (1024 * 1024))
+
+    def stop(self):
+        self._stop.set()
+        if self._t is not None:
+            self._t.join(timeout=2.0)
+
+    def fields(self):
+        if not self.enabled or not self.cpu:
+            return {"sys_cpu_avg_pct": "", "sys_mem_used_avg_mb": "", "sys_mem_used_max_mb": ""}
+        return {"sys_cpu_avg_pct": f"{sum(self.cpu)/len(self.cpu):.2f}",
+                "sys_mem_used_avg_mb": f"{sum(self.mem)/len(self.mem):.2f}",
+                "sys_mem_used_max_mb": f"{max(self.mem):.2f}"}
+
+
 def _write_row(row: dict):
     path = _metrics_path()
     _ensure_header(path)
@@ -178,9 +218,11 @@ def measure_static(
     """
     proc = psutil.Process(os.getpid())
     sampler = _SamplerTree(proc, interval_sec=sample_interval_sec)
+    sys_sampler = _SysSampler(sample_interval_sec)
 
     t0 = time.perf_counter()
     sampler.start()
+    sys_sampler.start()
 
     ok = True
     err = ""
@@ -192,6 +234,7 @@ def measure_static(
         raise
     finally:
         sampler.stop()
+        sys_sampler.stop()
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         st = sampler.stats()
 
@@ -210,6 +253,7 @@ def measure_static(
             "rss_max_mb": f"{st['rss_max_mb']:.2f}",
             "samples": st["n_samples"],
             "err": err,
+            **sys_sampler.fields(),
         }
 
         print(" ".join([f"{k}={row[k]}" for k in _FIELDS]))

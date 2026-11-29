@@ -29,20 +29,39 @@ fi
 
 mkdir -p "$OUT"
 
+# Sub-step timing (R5 A2): wall-clock ns around each existing call; the calls themselves are unchanged.
+TIMINGS="$OUT/timings.tsv"
+printf 'step\tstart_ns\tend_ns\n' > "$TIMINGS"
+_t() { date +%s%N; }
+
 echo "[SBOM] Generating SBOM..." >&2
+_s=$(_t)
 "$SCRIPT_DIR/sbom.sh" "$ARCHIVE_PATH" > "$OUT/sbom.json"
+printf "sbom\t%s\t%s\n" "$_s" "$(_t)" >> "$TIMINGS"
 
 echo "[CVE] Running vulnerability scan (json)..." >&2
+_s=$(_t)
 "$SCRIPT_DIR/cve_scan.sh" "$ARCHIVE_PATH" > "$OUT/cve.json"
+printf "vuln\t%s\t%s\n" "$_s" "$(_t)" >> "$TIMINGS"
 
 echo "[LICENSE] Checking licenses (json)..." >&2
+_s=$(_t)
 "$SCRIPT_DIR/license_scan.sh" "$ARCHIVE_PATH" > "$OUT/license.json"
+printf "license\t%s\t%s\n" "$_s" "$(_t)" >> "$TIMINGS"
 
 echo "[SECRET] Running image-level secret scan (json)..." >&2
+_s=$(_t)
 "$SCRIPT_DIR/fs_scan.sh" "$ARCHIVE_PATH" > "$OUT/fs.json"
+printf "secret\t%s\t%s\n" "$_s" "$(_t)" >> "$TIMINGS"
 
 echo "[POLICY] Evaluating policy..." >&2
 # PASS/WARN => exit 0, FAIL => exit 2
-python3 "$SCRIPT_DIR/evaluate_policy.py" "$OUT" --archive "$ARCHIVE_PATH" | tee "$OUT/policy.log" >/dev/null
+_s=$(_t)
+set +e
+python3 "$SCRIPT_DIR/evaluate_policy.py" "$OUT" --archive "$ARCHIVE_PATH" --json-out "$OUT/policy.json" | tee "$OUT/policy.log" >/dev/null
+POLICY_RC=${PIPESTATUS[0]}
+set -e
+printf "policy\t%s\t%s\n" "$_s" "$(_t)" >> "$TIMINGS"
 
 echo "[DONE] Static verification finished -> $OUT" >&2
+exit "${POLICY_RC:-0}"
