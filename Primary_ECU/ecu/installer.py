@@ -11,7 +11,12 @@ from utils.fastcdc_chunking import load_image_from_tar
 from utils.fastcdc_chunking import run_container
 from make_vvm import load_or_create_ed25519_private_key, calc_ed25519_keyid_from_public_key, sign_block_ed25519
 from utils.metrics import measure
+from utils.metrics_static import measure_static
 from .storage import Storage
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 SYSTEM = os.environ.get("SYSTEM_NAME", "")
 TC = os.environ.get("TEST_CASE", "")
@@ -25,6 +30,41 @@ class Installer:
     def __init__(self, storage: Storage):
         self.storage = storage
 
+    def _make_session(self) -> requests.Session:
+        s = requests.Session()
+        retries = Retry(
+            total=3,
+            backoff_factor=0.3,
+            status_forcelist=[429, 500, 502, 503, 504],
+            allowed_methods=["GET"],
+        )
+        adapter = HTTPAdapter(
+            max_retries=retries,
+            pool_connections=32,
+            pool_maxsize=32,
+        )
+        s.mount("http://", adapter)
+        s.mount("https://", adapter)
+        return s
+
+    def _download_one_chunk(self, session: requests.Session, url: str, out_path: str) -> None:
+        # 이미 있으면 스킵(캐시)
+        if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+            return
+
+        tmp_path = out_path + ".part"
+        os.makedirs(os.path.dirname(out_path), exist_ok=True)
+
+        with session.get(url, stream=True, verify=False, timeout=(5, 120)) as r:
+            r.raise_for_status()
+            with open(tmp_path, "wb") as f:
+                # 8KB는 너무 작아서 오버헤드 큼 → 1MB로 키우는 게 체감 큼
+                for chunk in r.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        f.write(chunk)
+
+        os.replace(tmp_path, out_path)
+
     def build_image_manifest_url(self, base_url, ecu, image_name):
         filename = f"{image_name}.json"
         return f"{base_url}/meta/targets/{ecu}/{ecu}_image/{filename}"
@@ -33,35 +73,47 @@ class Installer:
         return f"{base_url}/chunks/{chunk_name}"
 
 
-    # OCI DIR를 tar로 묶어 변환
     def convert_oci_dir_to_tar(self, oci_dir: str, out_tar: str):
-        subprocess.run(
-            ["tar", "-C", oci_dir, "-cf", out_tar, "."],
-            check=True
-        )
+        out_tar = str(out_tar)   # 추가
+        image_ref = str(load_image_from_oci(oci_dir))
+
+        subprocess.run(["podman", "save", "--format", "docker-archive", "-o", out_tar, image_ref], check=True)
+        subprocess.run(["podman", "rmi", "-f", image_ref], check=False)
 
     # Static verification pipeline 실행
     def run_static_verification(self, archive_path: str):
-        
         env = os.environ.copy()
-        env["ARCHIVE"] = archive_path   # shell pipeline에서 사용할 환경 변수
+        env["ARCHIVE"] = archive_path
 
-        # static/run_all.sh 경로 자동 설정
         static_dir = os.path.join(os.path.dirname(__file__), "..", "static")
         runall = os.path.join(static_dir, "run_all.sh")
 
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir = Path("./downloads/static_out") / f"{Path(archive_path).stem}_{ts}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+
         print(f"[Primary ECU] Static Verification Start  ->  {archive_path}")
+        print(f"[Primary ECU] Static Out Dir            ->  {out_dir}")
+
+        with measure_static("Static Verification", system_name=SYSTEM, test_case=TC):
+            result = subprocess.run(
+                ["bash", runall, archive_path, str(out_dir)],
+                env=env,
+                capture_output=True,
+                text=True
+            )
+
+        if result.stdout.strip():
+            print(result.stdout)
         
-        result = subprocess.run(
-            ["bash", runall, archive_path],
-            env=env,
-            capture_output=True,
-            text=True
-        )
+        if result.stderr.strip():
+            print(result.stderr)
+
+        policy_log = out_dir / "policy.log"
+        if policy_log.exists():
+            print(policy_log.read_text(encoding="utf-8"))
 
         if result.returncode != 0:
-            print(result.stdout)
-            print(result.stderr)
             raise RuntimeError("Static verification FAILED for: " + archive_path)
 
         print("[Primary ECU] Static Verification PASSED")
