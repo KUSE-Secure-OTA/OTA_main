@@ -117,7 +117,11 @@ def generate_snapshot() -> Path:
     - root/targes 최신 버전 자동 탐색
     - 키/경로/만료는 .env/config로 관리
     """
-    version = 1
+    prev = DIRECTOR_METADATA_DIR / "snapshot.json"
+    try:
+        version = int(json.loads(prev.read_text(encoding="utf-8"))["signed"]["version"]) + 1 if prev.exists() else 1
+    except Exception:
+        version = 1
 
     # 1) 내 공개키(hex)와 root의 snapshot role 매칭 → keyid 획득
     snapshot_pub_pem = DIRECTOR_KEYS_DIR / "snapshot_pub.pem"

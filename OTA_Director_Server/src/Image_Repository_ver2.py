@@ -1,302 +1,247 @@
-import os
-import tarfile
-import time
+"""Image Repository (Flask over HTTPS + MQTT), R5.
+
+Serves
+  GET /meta/<path>     Uptane metadata and CCMs (from the replay bundle when replay is ON)
+  GET /chunks/<hash>   FastCDC chunks (MUCA)
+  GET /images/<stem>.tar  canonical target file (stateless/stateful baseline)
+Admin (experiment control, needs header ``X-MUCA-Token: $MUCA_ADMIN_TOKEN``)
+  GET  /admin/status
+  POST /admin/ingest   {"path": "<server path to tar>", "activate": bool}
+  POST /admin/activate {"stem": "ivi_2.0.0", "rollback_authorized": false}
+  POST /admin/capture  {"name": "bundle"}
+  POST /admin/replay   {"name": "bundle" | null}
+MQTT
+  primary/request -> publish image/metaData = timestamp.json + {"url": MUCA_PUBLIC_URL}
+
+Run from OTA_Director_Server/src (relative paths are kept for compatibility).
+"""
 import json
-import base64
-import hashlib
+import os
 import ssl
 import threading
-import requests
-from datetime import datetime, timezone
+import time
+from pathlib import Path
 
-from flask import Flask, request, jsonify, send_from_directory
-from watchdog.observers import Observer
-from watchdog.events import FileSystemEventHandler
+from flask import Flask, abort, jsonify, request, send_from_directory
 import paho.mqtt.client as mqtt
-from ecdsa import SigningKey
+from watchdog.events import FileSystemEventHandler
+from watchdog.observers import Observer
 
-# from utils.json_handler import JsonHandler
-from utils.signature.pub_signature import make_payload_with_signatures
-from utils.signature.sub_signature import verify_multi_signature
+import release  # also bootstraps muca_common and config
+from muca_common import settings
 from utils.snapshot import generate_snapshot
 from utils.timestamp import generate_timestamp
 
-BASE_DIR   = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-WATCH_DIR  = os.path.join(BASE_DIR, "Image_Repo/meta")          # new_chunks.tar.gz, manifests.tar.gz 위치
-CHUNKS_DIR = os.path.join(WATCH_DIR, "../chunks_storage")  # 항상 서비스할 청크 디렉터리
-MANIFESTS_TAR = os.path.join(WATCH_DIR, "manifests.tar.gz")
-NEW_CHUNKS_TAR = os.path.join(WATCH_DIR, "new_chunks.tar.gz")
+META_DIR = release.IMAGE_META
+CHUNKS_DIR = release.CHUNKS_DIR
+IMAGE_DIR = release.IMAGE_STORAGE
+CHUNKS_DIR.mkdir(parents=True, exist_ok=True)
+IMAGE_DIR.mkdir(parents=True, exist_ok=True)
 
-os.makedirs(CHUNKS_DIR, exist_ok=True)
+ADMIN_TOKEN = settings.env_str("MUCA_ADMIN_TOKEN", "")
+
+
+def served_meta_dir() -> Path:
+    r = settings.active_replay()
+    return (r / "image_meta") if r is not None else META_DIR
+
+
+def regenerate_meta() -> None:
+    with release.LOCK:
+        s = generate_snapshot()
+        t = generate_timestamp()
+    print(f"[Image] snapshot -> {s}, timestamp -> {t}")
+
+
+def regenerate_if_stale() -> None:
+    """Idempotent: only regenerate when snapshot does not reference the current targets version."""
+    with release.LOCK:
+        try:
+            tv = json.loads((META_DIR / "targets.json").read_text(encoding="utf-8"))["signed"]["version"]
+            sv = json.loads((META_DIR / "snapshot.json").read_text(encoding="utf-8"))["signed"]["meta"]["targets.json"]["version"]
+            if tv == sv:
+                return
+        except Exception:
+            pass
+        regenerate_meta()
+
 
 class FlaskServer:
-    def __init__(self, host="192.168.0.6", port=8443,
-                 cert="./utils/certs/https_server.crt",
-                 key="./utils/certs/https_server.key"):
+    def __init__(self):
         self.app = Flask(__name__)
-        self.host = host
-        self.port = port
-        self.cert = cert
-        self.key = key
+        self.host = settings.env_str("MUCA_HTTPS_BIND", "0.0.0.0")
+        self.port = settings.env_int("MUCA_HTTPS_PORT", 8443)
+        self.cert = settings.env_str("MUCA_HTTPS_CERT", "./utils/certs/https_server.crt")
+        self.key = settings.env_str("MUCA_HTTPS_KEY", "./utils/certs/https_server.key")
         self._register_routes()
 
     def _register_routes(self):
-        # 청크 서비스
-        @self.app.route("/chunks/<path:chunk_name>", methods=["GET"])
+        app = self.app
+
+        @app.route("/chunks/<path:chunk_name>", methods=["GET"])
         def get_chunk(chunk_name):
-            """
-            예: GET /chunks/abcd1234sha256
-              → WATCH_DIR/chunks_storage/abcd1234sha256
-            """
-            full_path = os.path.join(CHUNKS_DIR, chunk_name)
-            if not os.path.exists(full_path):
+            if not (CHUNKS_DIR / chunk_name).is_file():
                 return jsonify({"error": "chunk not found"}), 404
             return send_from_directory(CHUNKS_DIR, chunk_name, as_attachment=True)
 
-        # Metadata 서비스
-        @self.app.route("/meta/<path:meta_type>", methods=["GET"])
-        def get_manifests(meta_type):
-            """
-            예: GET /meta/targets.json
-              → WATCH_DIR/meta/targets.json
-            """
-            full_path = os.path.join(WATCH_DIR, meta_type)
-            if not os.path.exists(full_path):
+        @app.route("/images/<path:image_name>", methods=["GET"])
+        def get_image(image_name):
+            if not (IMAGE_DIR / image_name).is_file():
+                return jsonify({"error": "image not found"}), 404
+            return send_from_directory(IMAGE_DIR, image_name, as_attachment=True)
+
+        @app.route("/meta/<path:meta_type>", methods=["GET"])
+        def get_meta(meta_type):
+            d = served_meta_dir()
+            if not (d / meta_type).is_file():
                 return jsonify({"error": "manifests not ready"}), 404
-            
-            return send_from_directory(
-                WATCH_DIR,
-                meta_type,
-                as_attachment=True
-            )
+            return send_from_directory(d, meta_type, as_attachment=True)
+
+        def _auth():
+            if not ADMIN_TOKEN or request.headers.get("X-MUCA-Token") != ADMIN_TOKEN:
+                abort(403)
+
+        def _meta_versions(d: Path):
+            out = {}
+            for n in ("timestamp.json", "snapshot.json", "targets.json"):
+                try:
+                    out[n] = json.loads((d / n).read_text(encoding="utf-8"))["signed"]["version"]
+                except Exception:
+                    out[n] = None
+            return out
+
+        @app.route("/admin/status", methods=["GET"])
+        def admin_status():
+            _auth()
+            r = settings.active_replay()
+            return jsonify({
+                "active": json.loads((release.IMAGE_REPO / "active.json").read_text()) if (release.IMAGE_REPO / "active.json").exists() else {},
+                "catalog": sorted(release.load_catalog().keys()),
+                "replay": r.name if r else None,
+                "meta_versions": _meta_versions(META_DIR),
+            })
+
+        @app.route("/admin/ingest", methods=["POST"])
+        def admin_ingest():
+            _auth()
+            body = request.get_json(force=True) or {}
+            e = release.ingest(body["path"], force=bool(body.get("force")))
+            if body.get("activate"):
+                release.activate(e["stem"])
+                regenerate_meta()
+            return jsonify(e)
+
+        @app.route("/admin/activate", methods=["POST"])
+        def admin_activate():
+            _auth()
+            body = request.get_json(force=True) or {}
+            a = release.activate(body["stem"], bool(body.get("rollback_authorized")))
+            regenerate_meta()
+            return jsonify({"active": a, "meta_versions": _meta_versions(META_DIR)})
+
+        @app.route("/admin/capture", methods=["POST"])
+        def admin_capture():
+            _auth()
+            body = request.get_json(force=True) or {}
+            return jsonify({"captured": str(release.capture(body["name"]))})
+
+        @app.route("/admin/replay", methods=["POST"])
+        def admin_replay():
+            _auth()
+            body = request.get_json(force=True) or {}
+            release.set_replay(body.get("name"))
+            return jsonify({"replay": body.get("name")})
 
     def run(self):
         threading.Thread(
             target=self.app.run,
-            kwargs={
-                "host": self.host,
-                "port": self.port,
-                "ssl_context": (self.cert, self.key),
-                "threaded": True,
-            },
+            kwargs={"host": self.host, "port": self.port, "ssl_context": (self.cert, self.key), "threaded": True},
             daemon=True,
         ).start()
 
 
-class FileHandler:
-    def __init__(self, mqtt_broker, mqtt_port, watch_dir, files_path):
-        self.MQTT_BROKER = mqtt_broker
-        self.MQTT_PORT = mqtt_port
-        self.WATCH_DIR = watch_dir
-        self.files_path = files_path
+def configure_tls(client, ca_cert, client_cert, client_key):
+    client.tls_set(ca_certs=ca_cert, certfile=client_cert, keyfile=client_key, tls_version=ssl.PROTOCOL_TLSv1_2)
+    client.tls_insecure_set(settings.mqtt_tls_insecure())
 
-        self.MQTT_REQUEST_TOPIC = "primary/request"
-        self.MQTT_META_TOPIC = "image/metaData"
 
-        self.ca_cert = "./utils/certs/mqtt_ca.crt"
-        self.client_cert = "./utils/certs/mqtt_client.crt"
-        self.client_key = "./utils/certs/mqtt_client.key"
+class MqttFrontend:
+    REQUEST_TOPIC = "primary/request"
+    META_TOPIC = "image/metaData"
 
-        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-        configure_tls(self.client, self.ca_cert, self.client_cert, self.client_key)
-
+    def __init__(self):
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="image-repo-001")
+        configure_tls(
+            self.client,
+            settings.env_str("MUCA_IMAGE_MQTT_CA", "./utils/certs/mqtt_ca.crt"),
+            settings.env_str("MUCA_IMAGE_MQTT_CERT", "./utils/certs/mqtt_client.crt"),
+            settings.env_str("MUCA_IMAGE_MQTT_KEY", "./utils/certs/mqtt_client.key"),
+        )
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
 
-        self.observer = Observer()
-        self.event_handler = FileChangeHandler(self.client, self.WATCH_DIR, self.files_path)
-        self.observer.schedule(self.event_handler, self.WATCH_DIR, recursive=False)
-
-    def connect_mqtt(self):
-        try:
-            self.client.connect(self.MQTT_BROKER, self.MQTT_PORT, 60)
-        except Exception as e:
-            print(f"[Error] MQTT connection failed: {e}")
-
-    def start_watching(self):
-        print(f"[Watcher] Watching directory: {self.WATCH_DIR}")
-        self.observer.start()
-
-    def stop_watching(self):
-        self.observer.stop()
-
-    def loop_mqtt(self):
+    def start(self):
+        self.client.connect(settings.broker_host(), settings.broker_port(), 60)
         self.client.loop_start()
 
     def on_connect(self, client, userdata, flags, rc, properties=None):
         print(f"[MQTT] Connected: {rc}")
-        client.subscribe(self.MQTT_REQUEST_TOPIC)
+        client.subscribe(self.REQUEST_TOPIC, qos=1)
 
     def on_message(self, client, userdata, msg):
-        # Vehicle 업데이트 요청 수신
-        if msg.topic == self.MQTT_REQUEST_TOPIC:
-            print("[MQTT] Meta Data request received from Primary ECU")
-
-            # Send the timestamp metadata
-            with open("../Image_Repo/meta/timestamp.json", "r", encoding="utf-8") as f:
-                data = json.load(f)
-            
-            # ----------------------
-            # 교체 필요
-            # ----------------------
-            upload_url = f"https://{self.MQTT_BROKER}:8443"
-            data["url"] = upload_url
-            
-            # Timestamp + URL Json 데이터 전송
-            self.client.publish(self.MQTT_META_TOPIC, json.dumps(data, ensure_ascii=False).encode("utf-8"), qos=2)
-            print(f"[MQTT] 📡 Meta Data published metadata")
-
-def wait_until_file_stable(path: str, interval_sec: float = 0.5, stable_rounds: int = 3, timeout_sec: float = 30.0) -> bool:
-    start = time.time()
-    last_size = None
-    last_mtime = None
-    stable = 0
-
-    while True:
-        if not os.path.exists(path):
-            stable = 0
-        else:
-            try:
-                st = os.stat(path)
-                cur_size = st.st_size
-                cur_mtime = st.st_mtime
-
-                if cur_size == last_size and cur_mtime == last_mtime and cur_size > 0:
-                    stable += 1
-                else:
-                    stable = 0
-
-                last_size = cur_size
-                last_mtime = cur_mtime
-
-                if stable >= stable_rounds:
-                    return True
-            except OSError:
-                stable = 0
-
-        if (time.time() - start) >= timeout_sec:
-            return False
-        
-        time.sleep(interval_sec)
-
-class FileChangeHandler(FileSystemEventHandler):
-    def __init__(self, client, watch_dir, files_path):
-        self.client = client
-        self.watch_dir = watch_dir
-        self.files_path = files_path
-        self.signing_key_path = "./utils/signature/image_private.pem"
-
-        self._debounce_lock = threading.Lock()
-        self._debounce_timer = None
-        self._targets_name = "targets.json"
-
-    def _schedule_targets_refresh(self, targets_path: str, delay_sec: float = 0.8):
-        """
-        targets.json 이벤트가 연속으로 발생해도 delay_sec 이후 1회만 처리.
-        """
-        with self._debounce_lock:
-            if self._debounce_timer is not None:
-                self._debounce_timer.cancel()
-
-            self._debounce_timer = threading.Timer(
-                delay_sec,
-                self._refresh_from_targets,
-                args=(targets_path,),
-            )
-            self._debounce_timer.daemon = True
-            self._debounce_timer.start()
-
-    def _refresh_from_targets(self, targets_path: str):
-        """
-        targets.json이 완전히 기록된 뒤 snapshot/timestamp 갱신.
-        """
-        # 1) 파일 쓰기 완료 대기
-        if not wait_until_file_stable(targets_path, interval_sec=0.5, stable_rounds=3, timeout_sec=60.0):
-            print(f"[Watcher] targets.json 안정화 대기 실패(Timeout): {targets_path}")
+        if msg.topic != self.REQUEST_TOPIC:
             return
+        d = served_meta_dir()
+        data = json.loads((d / "timestamp.json").read_text(encoding="utf-8"))
+        data["url"] = settings.public_repo_url()
+        self.client.publish(self.META_TOPIC, json.dumps(data, ensure_ascii=False).encode("utf-8"), qos=2)
+        print(f"[MQTT] image metadata published ({'replay ' + d.parent.name if d != META_DIR else 'live'})")
 
-        # 2) JSON 파싱 레이스를 방지하기 위해 예외 처리 + 짧은 재시도
-        last_err = None
-        for attempt in range(3):
-            try:
-                s_path = generate_snapshot()
-                print(f"[Image] Update a new snapshot metadata: {s_path}\n")
-                ts_path = generate_timestamp()
-                print(f"[Image] Update a new timestamp metadata: {ts_path}\n")
-                return
-            except json.JSONDecodeError as e:
-                last_err = e
-                print(f"[Watcher] JSONDecodeError (attempt={attempt+1}/3): {e}")
-                time.sleep(0.5)
 
-        print(f"[Watcher] snapshot/timestamp 갱신 실패: {last_err}")
+class TargetsWatcher(FileSystemEventHandler):
+    """Regenerate snapshot/timestamp when targets.json is changed by an external tool."""
 
-    
-    # targets.json 변경 감지
+    def __init__(self):
+        self._timer = None
+        self._lock = threading.Lock()
+
+    def _schedule(self):
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(0.8, regenerate_if_stale)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _check(self, path):
+        if os.path.basename(path) == "targets.json" and Path(path).parent == META_DIR:
+            self._schedule()
+
     def on_modified(self, event):
-        if event.is_directory:
-            return
+        if not event.is_directory:
+            self._check(event.src_path)
 
-        fname = os.path.basename(event.src_path)
-        if fname != self._targets_name:
-            return
+    on_created = on_modified
 
-        # targets.json에 대해서만 반응
-        self._schedule_targets_refresh(event.src_path)
-
-    # targets.json “생성” 감지
-    def on_created(self, event):
-        if event.is_directory:
-            return
-
-        fname = os.path.basename(event.src_path)
-        if fname != self._targets_name:
-            return
-
-        # targets.json 생성에 대해서만 반응
-        self._schedule_targets_refresh(event.src_path)
+    def on_moved(self, event):
+        if not event.is_directory:
+            self._check(event.dest_path)
 
 
-def configure_tls(client, ca_cert, client_cert, client_key):
-    client.tls_set(
-        ca_certs=ca_cert,
-        certfile=client_cert,
-        keyfile=client_key,
-        tls_version=ssl.PROTOCOL_TLSv1_2
-    )
-    client.tls_insecure_set(True)
-
-
-if __name__ == "__main__":
-    flask_server = FlaskServer()
-    flask_server.run()
+def main():
+    FlaskServer().run()
     print("[Image] Flask repository server started")
-
-    # threading.Thread(
-    #     target=process_new_chunks_periodically,
-    #     kwargs={"interval_sec": 5},
-    #     daemon=True,
-    # ).start()
-    print("[Main] new_chunks watcher started")
-
-    MQTT_BROKER = "192.168.0.6"
-    MQTT_PORT = 8883
-    WATCH_DIR = "../Image_Repo/meta"
-    files_path = "./data/update_image.tar.xz"
-    # update_image.tar.xz 경로도 통일 필요
-
-    file_handler = FileHandler(MQTT_BROKER, MQTT_PORT, WATCH_DIR, files_path)
-    file_handler.connect_mqtt()
-    file_handler.start_watching()
-    file_handler.loop_mqtt()
-
+    MqttFrontend().start()
+    if settings.env_bool("MUCA_IMAGE_WATCH_TARGETS", True):
+        obs = Observer()
+        obs.schedule(TargetsWatcher(), str(META_DIR), recursive=False)
+        obs.start()
     try:
         while True:
             time.sleep(1)
-    
     except KeyboardInterrupt:
-        print("[Watcher] Shutting down...")
-        
-        file_handler.stop_watching()
-        file_handler.client.loop_stop()
-        file_handler.observer.join()
+        print("[Image] shutting down")
+
+
+if __name__ == "__main__":
+    main()

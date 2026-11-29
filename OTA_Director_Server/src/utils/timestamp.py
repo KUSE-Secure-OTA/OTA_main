@@ -71,7 +71,7 @@ def resolve_timestamp_keyid_from_root_by_pubhex(root_path: str, my_pub_hex: str)
 
 def read_current_timestamp_version() -> int:
     try:
-        with open("./timestamp.json", "r", encoding="utf-8") as f:
+        with open(DIRECTOR_METADATA_DIR / "timestamp.json", "r", encoding="utf-8") as f:
             doc = json.load(f)
         return int(doc.get("signed", {}).get("version", 0))
     except FileNotFoundError:

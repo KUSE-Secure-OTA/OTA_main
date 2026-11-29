@@ -254,20 +254,44 @@ def compute_required_chunks(ecu: str, image_name: str, old_image_id: str, new_im
 # 4) 메인: VVM + 글로벌 targets_delegation 비교 → per-vehicle targets 생성/서명
 # ---------------------------------------------------------------------------
 
+def _next_targets_version() -> int:
+    """Per-vehicle Targets version must increase monotonically (needed for stateful clients)."""
+    p = DIRECTOR_METADATA_DIR / "targets_per_vehicle.json"
+    try:
+        return int(json.loads(p.read_text(encoding="utf-8"))["signed"]["version"]) + 1
+    except Exception:
+        return 1
+
+
+def _load_rollback_authorizations() -> Dict[str, str]:
+    """{ecu: image_id} written by release.activate(..., rollback_authorized=True)."""
+    p = DIRECTOR_METADATA_DIR / "rollback_authorizations.json"
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return {}
+
+
 def make_targets_for_car(vvm_raw: Dict[str, Any], global_targets: Dict[str, Any]) -> Path:
     """
     - vvm: prime ECU 가 보낸 vehicle_version_manifest
-    - global_targets: Image repo 가 발행한 최상위 targets_delegation.json
+    - global_targets: Image repo 와 같은 최상위 targets (release.activate 가 관리)
 
-    동작:
+    동작 (R5):
       1) VVM에서 ECU별 현재 이미지 (name, version) 추출
-      2) global_targets 에서 같은 name 에 대한 최신 버전 찾기
-      3) 최신 버전 > 현재 버전이면 업데이트 대상
-         - required_chunks = 최신 vs 현재 manifest 청크 차집합
-      4) 결과를 targets_per_vehicle.json 포맷으로 출력/서명
+      2) global_targets 에서 같은 name 의 현재 릴리스 찾기
+      3) 릴리스 버전 > 현재 버전이면 업데이트 대상.
+         릴리스가 OEM 롤백 승인(rollback_authorizations.json)에 등록돼 있으면
+         버전이 같거나 낮아도 대상으로 넣고 rollback_authorized=true 를 서명에 포함
+      4) required_chunks = 릴리스 CCM 청크 - 현재 버전 CCM 청크
+      5) vin(바인딩), ccm(delegated Targets 경로)을 포함해 서명. version 은 단조 증가
     """
     installed_list = extract_installed_list_from_vvm(vvm_raw)
     latest_map = build_latest_map_from_global(global_targets)
+    rollback_auth = _load_rollback_authorizations()
+    vin = (vvm_raw.get("signed") or vvm_raw).get("vin", "")
 
     per_ecu_entries: List[Dict[str, Any]] = []
     any_update = False
@@ -277,63 +301,56 @@ def make_targets_for_car(vvm_raw: Dict[str, Any], global_targets: Dict[str, Any]
         cur_img_id = installed["image_id"]
         img_name   = installed["name"]
         cur_ver    = installed["version"]
-        # cur_info = installed["image_info"]  # 필요하면 사용
 
         latest = latest_map.get(img_name)
         if not latest:
-            # 이 ECU의 이미지 name 에 대해 global targets 에 정보가 없으면 스킵
             continue
-
         best_img_id, best_ver, best_info = latest
 
-        # 버전 비교만 사용 (해시 비교는 요구사항대로 제외)
         try:
-            need_update = version_gt(best_ver, cur_ver)
+            newer = version_gt(best_ver, cur_ver)
         except Exception:
-            # 버전 파싱 실패하면 그냥 스킵하는 쪽으로
             continue
-
-        if not need_update:
+        authorized = rollback_auth.get(ecu_id) == best_img_id
+        if not newer and not authorized:
             print("[Director] This vehicle don't need an update")
             continue
-
         any_update = True
 
-        # required_chunks 계산
         try:
             required_chunks = compute_required_chunks(
-                ecu=ecu_id,
-                image_name=img_name,
-                old_image_id=cur_img_id,
-                new_image_id=best_img_id,
+                ecu=ecu_id, image_name=img_name, old_image_id=cur_img_id, new_image_id=best_img_id,
             )
         except FileNotFoundError:
-            # manifest 가 없으면 일단 빈 리스트 반환 (필요하면 나중에 로직 보강)
             required_chunks = []
 
+        image_dir = f"{img_name}_image"
         per_ecu_entries.append({
             "ecu": ecu_id,
             "images": {
                 "image_name": best_img_id,
                 "image_info": best_info,
                 "required_chunks": required_chunks,
-            }
+                "rollback_authorized": bool(authorized),
+            },
+            "delegations": {
+                "role": img_name,
+                "ccm": f"targets/{ecu_id}/{image_dir}/{best_img_id}.json",
+            },
         })
 
-    # 만료 시간 / 버전은 간단하게 고정 전략 사용
     now = datetime.now(timezone.utc)
     expires_str = (now + timedelta(days=TARGETS_EXPIRES_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    version = 1  # 필요하면 파일 탐색해서 증가시키는 로직 추가 가능
-    
+
     final_signed = {
         "_type": "targets",
-        "version": version,
+        "version": _next_targets_version(),
         "expires": expires_str,
+        "vin": vin,
         "targets": per_ecu_entries,
         "update": bool(any_update),
     }
 
-    # 서명
     sign_key_path = DIRECTOR_KEYS_DIR / "targets.pem"
     if not sign_key_path.exists():
         raise FileNotFoundError(f"Director signing key not found: {sign_key_path}")
@@ -347,83 +364,9 @@ def make_targets_for_car(vvm_raw: Dict[str, Any], global_targets: Dict[str, Any]
         "signed": final_signed,
     }
     return _write_targets_json(final_doc)
+
 
 def make_uptane_targets_for_car(vvm_raw: Dict[str, Any], global_targets: Dict[str, Any]) -> Path:
-    """
-    - vvm: prime ECU 가 보낸 vehicle_version_manifest
-    - global_targets: Image repo 가 발행한 최상위 targets_delegation.json
-
-    동작:
-      1) VVM에서 ECU별 현재 이미지 (name, version) 추출
-      2) global_targets 에서 같은 name 에 대한 최신 버전 찾기
-      3) 최신 버전 > 현재 버전이면 업데이트 대상
-         - required_chunks = 최신 vs 현재 manifest 청크 차집합
-      4) 결과를 targets_per_vehicle.json 포맷으로 출력/서명
-    """
-    installed_list = extract_installed_list_from_vvm(vvm_raw)
-    latest_map = build_latest_map_from_global(global_targets)
-
-    per_ecu_entries: List[Dict[str, Any]] = []
-    any_update = False
-
-    for installed in installed_list:
-        ecu_id     = installed["ecu"]
-        cur_img_id = installed["image_id"]
-        img_name   = installed["name"]
-        cur_ver    = installed["version"]
-        # cur_info = installed["image_info"]  # 필요하면 사용
-
-        latest = latest_map.get(img_name)
-        if not latest:
-            # 이 ECU의 이미지 name 에 대해 global targets 에 정보가 없으면 스킵
-            continue
-
-        best_img_id, best_ver, best_info = latest
-
-        # 버전 비교만 사용 (해시 비교는 요구사항대로 제외)
-        try:
-            need_update = version_gt(best_ver, cur_ver)
-        except Exception:
-            # 버전 파싱 실패하면 그냥 스킵하는 쪽으로
-            continue
-
-        if not need_update:
-            continue
-
-        any_update = True
-
-        per_ecu_entries.append({
-            "ecu": ecu_id,
-            "images": {
-                "image_name": best_img_id,
-                "image_info": best_info
-            }
-        })
-
-    # 만료 시간 / 버전은 간단하게 고정 전략 사용
-    now = datetime.now(timezone.utc)
-    expires_str = (now + timedelta(days=TARGETS_EXPIRES_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    version = 1  # 필요하면 파일 탐색해서 증가시키는 로직 추가 가능
-    
-    final_signed = {
-        "_type": "targets",
-        "version": version,
-        "expires": expires_str,
-        "targets": per_ecu_entries,
-        "update": bool(any_update),
-    }
-
-    # 서명
-    sign_key_path = DIRECTOR_KEYS_DIR / "targets.pem"
-    if not sign_key_path.exists():
-        raise FileNotFoundError(f"Director signing key not found: {sign_key_path}")
-
-    msg = canonical_json_bytes(final_signed)
-    sig_hex = _sign_ed25519_pem(msg, str(sign_key_path))
-    targets_keyid = _load_targets_keyid_from_root()
-
-    final_doc = {
-        "signatures": [{"keyid": targets_keyid, "sig": sig_hex}],
-        "signed": final_signed,
-    }
-    return _write_targets_json(final_doc)
+    """R5: the baseline and MUCA share the same Director output (the baseline ignores
+    required_chunks / delegations), as stated in manuscript VI-A."""
+    return make_targets_for_car(vvm_raw, global_targets)

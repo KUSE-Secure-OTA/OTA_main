@@ -13,7 +13,7 @@ log = logging.getLogger("mqtt_handler")
 
 class MQTTBus:
     def __init__(self):
-        self.client = mqtt.Client(client_id="director-001")
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="director-001")
         self.vvm_queue = queue.Queue()
         self.report_queue = queue.Queue()
         self._mtls = False
@@ -29,9 +29,10 @@ class MQTTBus:
             keyfile=key_p,
             tls_version=ssl.PROTOCOL_TLSv1_2,
         )
-        self.client.tls_insecure_set(True)
+        from muca_common import settings
+        self.client.tls_insecure_set(settings.mqtt_tls_insecure())
 
-    def _on_connect(self, client, userdata, flags, rc):
+    def _on_connect(self, client, userdata, flags, rc, properties=None):
         log.info(f"MQTT connected rc={rc}")
         client.subscribe(TOPIC_VVM, qos=1)
         client.subscribe(TOPIC_REPORT, qos=1)
