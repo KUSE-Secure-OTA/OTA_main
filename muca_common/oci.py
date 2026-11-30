@@ -17,14 +17,37 @@ def blob_path(layout: Path | str, digest: str) -> Path:
     return Path(layout) / "blobs" / algo / hexd
 
 
-def _read_json(layout: Path, digest: str) -> Dict[str, Any]:
-    return json.loads(blob_path(layout, digest).read_text(encoding="utf-8"))
+def _blob_rel(digest: str) -> str:
+    algo, hexd = digest.split(":", 1)
+    return f"blobs/{algo}/{hexd}"
 
 
-def read_image(layout: Path | str, platform_arch: Optional[str] = None) -> Dict[str, Any]:
-    """Resolve index.json -> image manifest -> config; returns ordered layer descriptors."""
-    layout = Path(layout)
-    index = json.loads((layout / "index.json").read_text(encoding="utf-8"))
+def _is_tar(layout) -> bool:
+    return not isinstance(layout, (str, Path))  # canon.TarLayout
+
+
+def _read_rel(layout, rel: str) -> bytes:
+    if _is_tar(layout):
+        return layout.read_bytes(rel)
+    return (Path(layout) / rel).read_bytes()
+
+
+def _exists(layout, digest: str) -> bool:
+    if _is_tar(layout):
+        return layout.exists(_blob_rel(digest))
+    return blob_path(layout, digest).exists()
+
+
+def _read_json(layout, digest: str) -> Dict[str, Any]:
+    return json.loads(_read_rel(layout, _blob_rel(digest)).decode("utf-8"))
+
+
+def read_image(layout, platform_arch: Optional[str] = None) -> Dict[str, Any]:
+    """Resolve index.json -> image manifest -> config; returns ordered layer descriptors.
+    ``layout`` is an OCI layout directory or a ``canon.TarLayout``."""
+    if not _is_tar(layout):
+        layout = Path(layout)
+    index = json.loads(_read_rel(layout, "index.json").decode("utf-8"))
     desc = index["manifests"][0]
     manifest = _read_json(layout, desc["digest"])
     depth = 0
@@ -33,7 +56,7 @@ def read_image(layout: Path | str, platform_arch: Optional[str] = None) -> Dict[
         chosen = None
         if platform_arch:
             chosen = next((m for m in cands if (m.get("platform") or {}).get("architecture") == platform_arch), None)
-        chosen = chosen or next((m for m in cands if blob_path(layout, m["digest"]).exists()), cands[0])
+        chosen = chosen or next((m for m in cands if _exists(layout, m["digest"])), cands[0])
         desc = chosen
         manifest = _read_json(layout, desc["digest"])
         depth += 1
@@ -55,7 +78,7 @@ def _norm(name: str) -> str:
     return name.rstrip("/")
 
 
-def _layer_effect(layer_tar: Path, path: str) -> Optional[str]:
+def _layer_effect(layer_tar, path: str) -> Optional[str]:
     """Effect of one layer on ``path`` (normalised, no leading '/').
 
     Returns 'supplies' if the layer contains the path itself, 'removes' if the layer
@@ -63,7 +86,8 @@ def _layer_effect(layer_tar: Path, path: str) -> Optional[str]:
     or None if the layer does not touch it.
     """
     result = None
-    with tarfile.open(layer_tar, "r:*") as tf:
+    opened = tarfile.open(layer_tar, "r:*") if isinstance(layer_tar, (str, Path)) else tarfile.open(fileobj=layer_tar, mode="r:*")
+    with opened as tf:
         for m in tf:
             name = _norm(m.name)
             if not name:
@@ -95,7 +119,11 @@ def effective_layer_for(layout: Path | str, layers: List[Dict[str, Any]], path: 
     """
     p = _norm(path)
     for layer in reversed(layers):
-        eff = _layer_effect(blob_path(layout, layer["digest"]), p)
+        if _is_tar(layout):
+            with layout.open(_blob_rel(layer["digest"])) as f:
+                eff = _layer_effect(f, p)
+        else:
+            eff = _layer_effect(blob_path(layout, layer["digest"]), p)
         if eff == "supplies":
             return layer["digest"]
         if eff == "removes":

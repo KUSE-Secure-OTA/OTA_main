@@ -107,3 +107,12 @@ def test_probe_timeout(monkeypatch, verifier, tmp_path):
     # teardown still removed the container
     fake_calls = [c for c in r.get("residue", {}).get("containers", [])]
     assert fake_calls == []
+
+
+def test_restricted_changes_filter():
+    ign = ["/etc/hosts", "/etc/resolv.conf", "/etc/hostname"]
+    r = ("/etc", "/usr")
+    assert dynamic._restricted_changes(["/etc", "/etc/hosts", "/etc/resolv.conf"], r, ign) == []
+    assert dynamic._restricted_changes(["/etc", "/etc/hosts", "/etc/ld.so.preload"], r, ign) == ["/etc/ld.so.preload"]
+    assert dynamic._restricted_changes(["/usr/bin/x"], r, ign) == ["/usr/bin/x"]
+    assert dynamic._restricted_changes(["/tmp/a"], r, ign) == []

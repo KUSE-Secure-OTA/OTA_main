@@ -16,6 +16,7 @@
 | **Trivy 오프라인 기본** (`--skip-db-update --skip-java-db-update --offline-scan`, Q4 답변) | Table 8 Static 행, Fig. 6, Table 4 CVE 예시 | DB 갱신 확인·다운로드가 빠져 static 시간이 달라진다. DB 버전이 바뀌면 탐지되는 CVE도 바뀐다 |
 | Dynamic: 외부 k8s spawner → **로컬 Podman backend** (Q1 답변) | Table 8 Dynamic 행, Fig. 7, Table 5 runtime 2종 | 실행 구조 자체가 바뀌었다. 이전 수치와 비교할 수 없다 |
 | Dynamic 판정 규칙 명시 (probe 기대 종료 코드, 허용 프로세스, 제한 경로, 관찰 불가 시 FAIL) | Table 5 runtime_bypass, exec_flow_abuse, benign | 정책 파일(`Primary_ECU/dynamic/policy.json`) 기준으로 결정이 난다 |
+| **성능 최적화** (gunicorn 서버, 병렬 청크 8개, 청크→tar 직접 재조립, static이 target tar 직접 읽기, 이미지 적재 1회, 실행마다 Trivy scan 캐시 삭제; `PERFORMANCE.md`) | Table 8 전송·static·dynamic·설치 행, Fig. 5, Fig. 6, Fig. 7 | 같은 검사를 다른 I/O 경로로 수행한다. 원고 588.8 s / 335.3 s는 순차 다운로드 기준이다 |
 | 계측: 시스템 전체 CPU·메모리 열 기본 기록, 경과 시간을 샘플러 정지 **전**에 측정 | Table 8 모든 행 | 이전 코드는 샘플러 스레드 종료 대기(최대 10 ms, static 200 ms)가 경과 시간에 들어갔다. 원고 수치 규모에서는 무시할 수준이지만 방법이 바뀌었으므로 섞지 않는다 |
 | 서버 메타데이터 version 단조 증가, timestamp 만료 168시간 | (stateless 결정 영향 없음) | stateful baseline에 필요. 재측정 이유로 따로 들 필요는 없다 |
 
@@ -48,9 +49,11 @@
 
 출력: `decisions`, `mode_matrix`(모드별 결정 비교표), `stages`, `table8`(.csv/.tex), `static_substeps.csv`, `dynamic_substeps.csv`, `transfer.csv`, `sizes.csv`.
 
-## 3. 측정 전에 RPi에서 처음 확인해야 하는 것 (이 PC에서 실행 불가)
+## 3. 측정 전에 RPi에서 처음 확인해야 하는 것
 
-이 PC에는 podman·trivy가 없어 아래 경로는 코드 검토와 stub 테스트(`tests/test_r5_dynamic.py`)만 했다. 캠페인 전에 순서대로 확인한다.
+podman·trivy 경로는 PC의 podman 컨테이너에서 테스트 이미지로 12개 artifact 모두 기대 결정과 일치함을 확인했다(`PERFORMANCE.md` 4-1). RPi에서는 arm64·실제 Head Unit 이미지·시간을 확인한다. 순서:
+
+0. 성능 설정 확정 (`PERFORMANCE.md` 3절): podman 저장소 드라이버 `overlay` 확인, `bench_transfer.py`로 `MUCA_CHUNK_WORKERS` 결정, `perf_flow_optimized/legacy.yaml` 비교로 `MUCA_IMAGE_FLOW` 결정.
 
 1. `scripts/vehicle_setup.sh --trivy-db`: vuln DB와 Java DB를 받고 `logs/trivy_db_*.json`에 DB 버전을 남긴다. 이후 static은 오프라인으로만 돈다. DB가 없으면 static이 `STATIC_TOOL_ERROR`로 끝난다.
 2. `artifacts/build_artifacts.sh`: 12개 artifact 생성 (`artifacts/artifacts.env`에 실제 v1·v2 기반 이미지 태그 필요).
@@ -99,7 +102,8 @@ E1(stateless+muca)과 E6의 stateful+muca는 dns_replay를 빼면 같은 경로�
 | CPU·RSS 기준 (Q-M1) | 프로세스 단위(기존) + 시스템 전체 열 동시 기록 | Table 8 각주는 "system-wide"인데 원고 수치(RSS 44~170 MB)는 프로세스 단위 값으로 보인다. 표에 어느 열을 쓰고 각주를 어떻게 고칠지 |
 | 격리 프로필 최종 선택 (명세 4-5) | `current` (`--read-only`) | `hardened` 채택 시 E1·E2·E6 dynamic 수치를 hardened로 잴지, 분리 보고할지 |
 | 캠페인 범위 | — | 4절 (a)/(b), A4 수행 여부 |
-| 다운로드 병렬도 (K2) | 1 (main과 같음) | 원고 588.8 s / 335.3 s 측정 방식. 바꾸면 Fig. 5·Table 8 전송 수치가 크게 바뀐다 |
-| license 정책 (Q-S1, Q-S2) | AGPL만 FAIL | license artifact가 forbidden 컴포넌트에도 걸리는지 확인 후 사유 코드 |
+| 다운로드 병렬도 (K2) | 8 (사용자 지시로 성능 최적화 우선) | RPi 벤치마크로 최종값 결정. 원고 수치(순차)와 비교할 때는 `MUCA_CHUNK_WORKERS=1`, `MUCA_HTTP_SERVER=flask`로 따로 측정할 수 있다 |
+| 이미지 I/O 흐름 | optimized | RPi에서 legacy와 비교 후 결정 |
+| license 정책 (Q-S1, Q-S2) | AGPL만 FAIL | **확인됨**: license artifact가 `STATIC_FORBIDDEN`에도 걸린다(첫 사유). artifact를 고칠지, 사유를 둘 다 보고할지 |
 | RPi 시계 (K9) | — | NTP 동기화 (만료 검사가 시계에 의존) |
 | 커밋된 개인키 (K8) | 새 배포는 키 재생성 | `main` 이력 정리 여부 |

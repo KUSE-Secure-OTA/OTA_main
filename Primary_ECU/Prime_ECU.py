@@ -41,7 +41,7 @@ from ecu.reporter import Reporter
 from ecu.result import RunResult, StageFailure
 from ecu.trusted_store import TrustedStore
 from ecu.verifier import MetadataError, Verifier
-from muca_common import canon, settings
+from muca_common import canon, settings, tls
 from utils.metrics import measure, record
 from utils.metrics_static import measure_static
 
@@ -67,9 +67,7 @@ def M(step):
 class Bus:
     def __init__(self, cfg):
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"primary-{uuid.uuid4().hex[:8]}")
-        self.client.tls_set(ca_certs=cfg.mqtt_ca, certfile=cfg.mqtt_cert, keyfile=cfg.mqtt_key,
-                            tls_version=ssl.PROTOCOL_TLSv1_2)
-        self.client.tls_insecure_set(settings.mqtt_tls_insecure())
+        tls.configure_mqtt_tls(self.client, cfg.mqtt_ca, cfg.mqtt_cert, cfg.mqtt_key, settings.mqtt_tls_insecure())
         self.client.on_connect = self._on_connect
         self.client.on_subscribe = self._on_subscribe
         self.client.on_message = self._on_message
@@ -132,14 +130,22 @@ class Pipeline:
         self.cfg = cfg
         self.res = RunResult(cfg, settings.REPO_ROOT)
         self.verifier = Verifier(cfg.director_root, cfg.image_root)
-        self.inst = Installer(download_dir=cfg.download_dir, https_verify=cfg.https_verify, workers=cfg.chunk_workers)
+        self.inst = Installer(download_dir=cfg.download_dir, https_verify=cfg.https_verify, workers=cfg.chunk_workers,
+                              retries=cfg.chunk_retries)
         self.store = TrustedStore(cfg.state_dir / "trusted_metadata.json") if cfg.baseline_mode == "stateful" else None
         self.history = ChunkHistory(cfg.state_dir / "chunk_history.json")
         self.protected = ProtectedContent(cfg.state_dir / "protected_content.json")
         self.bus = None
         self.candidate = None
+        self.kept_ref = None
 
     # -------------------------------------------------------------- helpers
+    def _drop_kept(self):
+        if self.kept_ref:
+            import subprocess
+            subprocess.run(["podman", "rmi", "-f", self.kept_ref], capture_output=True)
+            self.kept_ref = None
+
     def _meta_fail(self, e: MetadataError):
         raise StageFailure("metadata", e.reason, e.detail)
 
@@ -162,6 +168,7 @@ class Pipeline:
             res.finish(f.decision, f.stage, f.reason)
             if self.candidate and f.decision == "FAIL" and not settings.env_bool("MUCA_KEEP_ARTIFACTS", False):
                 self.inst.cleanup_candidate(self.candidate)
+            self._drop_kept()
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             res.info(error=f"{type(e).__name__}: {e}")
@@ -302,11 +309,19 @@ class Pipeline:
             try:
                 with M("Download Chunks"), res.timed("download_chunks"):
                     res.info(transfer_result=inst.transfer(base_url, plan["to_download"]))
-                with M("Reassemble chunks"), res.timed("reassemble"):
-                    layout = inst.reassemble(ccm, name)
-                with M("Final Target Verification"), res.timed("final_target_verification"):
-                    target_tar, got = inst.canonical_target(layout, name)
-                    inst.check_target(got, info)
+                if cfg.image_flow == "optimized":
+                    # canonical target written (and hashed) straight from the chunks; layout read from the tar
+                    with M("Reassemble chunks"), res.timed("reassemble"):
+                        target_tar, got = inst.reassemble_to_target(ccm, name)
+                    with M("Final Target Verification"), res.timed("final_target_verification"):
+                        inst.check_target(got, info)
+                    layout = canon.TarLayout(target_tar)
+                else:
+                    with M("Reassemble chunks"), res.timed("reassemble"):
+                        layout = inst.reassemble(ccm, name)
+                    with M("Final Target Verification"), res.timed("final_target_verification"):
+                        target_tar, got = inst.canonical_target(layout, name)
+                        inst.check_target(got, info)
             except TransferError as e:
                 raise StageFailure("transfer", e.reason, e.detail)
             res.stage("transfer", "PASS")
@@ -320,8 +335,11 @@ class Pipeline:
             # ------------------------------------------------------ static (V-B)
             static_archive = None
             if "static" in cfg.stages:
-                with M("Prepare Static Archive"), res.timed("prepare_static_archive"):
-                    static_archive = inst.prepare_static_archive(target_tar, name)
+                if cfg.image_flow == "optimized":
+                    static_archive = target_tar  # Trivy and the policy evaluator read the OCI archive directly
+                else:
+                    with M("Prepare Static Archive"), res.timed("prepare_static_archive"):
+                        static_archive = inst.prepare_static_archive(target_tar, name)
                 with measure_static("Static Verification", system_name=SYSTEM, test_case=TC), res.timed("static"):
                     st = inst.run_static(static_archive)
                 for step, ms in (st.get("substep_ms") or {}).items():
@@ -344,8 +362,10 @@ class Pipeline:
                                           settings.env_str("MUCA_SPAWNER_HOST", "127.0.0.1"), settings.env_int("MUCA_SPAWNER_PORT", 31321),
                                           settings.env_float("MUCA_DYNAMIC_TIMEOUT_SEC", 2400))
                     else:
+                        keep = cfg.image_flow == "optimized" and "install" in cfg.stages
                         dyn = PodmanDynamicVerifier(cfg.isolation_profile, timeout_sec=settings.env_float("MUCA_DYNAMIC_TIMEOUT_SEC", 2400)).run(
-                            dyn_in, name, inst.dl / "dynamic" / res.data["run_id"] / "report.txt")
+                            dyn_in, name, inst.dl / "dynamic" / res.data["run_id"] / "report.txt", keep_image=keep)
+                        self.kept_ref = dyn.get("kept_ref")
                 labels = {"image_loading_ms": "Dynamic: Image Loading", "container_startup_ms": "Dynamic: Container Startup",
                           "runtime_verification_ms": "Dynamic: Runtime Verification", "teardown_ms": "Dynamic: Teardown",
                           "scenario_ms": "Dynamic: Scenario (probes)", "observation_ms": "Dynamic: Observation"}
@@ -363,7 +383,8 @@ class Pipeline:
         if "install" in cfg.stages:
             step = "Build container image" if not cfg.muca else "Install"
             with M(step), res.timed("install"):
-                ref = inst.install(target_tar, ecu, version, run=cfg.install_run)
+                ref = inst.install(target_tar, ecu, version, run=cfg.install_run, preloaded_ref=self.kept_ref)
+                self.kept_ref = None
             with M("Commit History"), res.timed("commit"):
                 if cfg.muca:
                     res.info(chunk_history_size=self.history.commit(ccm_chunks(ccm)))
@@ -375,6 +396,7 @@ class Pipeline:
                 inst.cleanup_candidate(name)
         else:
             res.stage("install", "SKIPPED")
+            self._drop_kept()
         self.candidate = None
         return warn
 

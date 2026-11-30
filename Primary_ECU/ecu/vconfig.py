@@ -22,7 +22,9 @@ class VehicleConfig:
     stages: List[str] = field(default_factory=lambda: list(ALL_STAGES))
     isolation_profile: str = "current"        # current | hardened
     transfer: str = "dedup"                   # dedup | all
-    chunk_workers: int = 1
+    chunk_workers: int = 8
+    chunk_retries: int = 2
+    image_flow: str = "optimized"          # optimized | legacy (pre-optimisation I/O path)
     dynamic_backend: str = "podman"           # podman | spawner | off
     result_file: str = ""
     install_run: bool = False                 # run the GUI container after install (pre-R5 behaviour)
@@ -58,7 +60,9 @@ def load(overrides: dict | None = None) -> VehicleConfig:
         stages=[s for s in e.env_str("MUCA_STAGES", ",".join(ALL_STAGES)).split(",") if s],
         isolation_profile=e.env_str("MUCA_ISOLATION_PROFILE", "current"),
         transfer=e.env_str("MUCA_TRANSFER", "dedup"),
-        chunk_workers=e.env_int("MUCA_CHUNK_WORKERS", 1),
+        chunk_workers=e.env_int("MUCA_CHUNK_WORKERS", 8),
+        chunk_retries=e.env_int("MUCA_CHUNK_RETRIES", 2),
+        image_flow=e.env_str("MUCA_IMAGE_FLOW", "optimized"),
         dynamic_backend=e.env_str("MUCA_DYNAMIC_BACKEND", "podman"),
         result_file=e.env_str("MUCA_RESULT_FILE", ""),
         install_run=e.env_bool("MUCA_INSTALL_RUN", False),
@@ -80,6 +84,8 @@ def load(overrides: dict | None = None) -> VehicleConfig:
             setattr(c, k, v)
     if c.baseline_mode not in ("stateless", "stateful"):
         raise ValueError(f"baseline mode must be stateless|stateful: {c.baseline_mode}")
+    if c.image_flow not in ("optimized", "legacy"):
+        raise ValueError(f"MUCA_IMAGE_FLOW must be optimized|legacy: {c.image_flow}")
     unknown = set(c.stages) - set(ALL_STAGES)
     if unknown:
         raise ValueError(f"unknown stages: {unknown}")

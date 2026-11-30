@@ -48,6 +48,8 @@ class RunResult:
             "muca": cfg.muca,
             "isolation_profile": cfg.isolation_profile,
             "transfer": cfg.transfer,
+            "chunk_workers": cfg.chunk_workers,
+            "image_flow": cfg.image_flow,
             "stages_requested": cfg.stages,
             "stages": [],
             "timings_ms": {},

@@ -92,3 +92,4 @@ logs/
 dist/
 Primary_ECU/vvm.factory.json
 !Primary_ECU/dynamic/inputs/*.key
+/artifacts/testbase/ca-certificates.crt

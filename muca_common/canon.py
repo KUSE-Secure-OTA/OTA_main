@@ -66,15 +66,16 @@ class _HashingWriter(io.RawIOBase):
         return self.length
 
     def write(self, b) -> int:
-        b = bytes(b)
-        self._f.write(b)
-        self.h256.update(b)
-        self.h512.update(b)
-        self.length += len(b)
-        return len(b)
+        mv = memoryview(b).cast("B")  # no copy of the (up to 1 MiB) tar blocks
+        self._f.write(mv)
+        self.h256.update(mv)
+        self.h512.update(mv)
+        self.length += len(mv)
+        return len(mv)
 
     def flush(self) -> None:
-        self._f.flush()
+        if not self._f.closed:  # also called by the io finaliser after the target file is closed
+            self._f.flush()
 
 
 def safe_extract(tar_path: Path | str, dest: Path | str) -> None:
@@ -115,6 +116,16 @@ def normalize_oci_layout(layout_dir: Path | str, ref_name: str = CANDIDATE_REF) 
     (d / "index.json").write_bytes(canonical_json_bytes(new_index))
     (d / "oci-layout").write_bytes(canonical_json_bytes({"imageLayoutVersion": "1.0.0"}))
 
+    # Docker-compatible manifest.json next to the OCI index (as written by `docker save` >= 25), so the
+    # same verified target can be read by Trivy (`trivy image --input`) and `podman load` without any
+    # conversion on the vehicle.
+    from . import oci
+    img = oci.read_image(d)
+    rel = lambda dig: "blobs/" + dig.replace(":", "/", 1)  # noqa: E731
+    docker_manifest = [{"Config": rel(img["config_digest"]), "RepoTags": [ref_name],
+                        "Layers": [rel(l["digest"]) for l in img["layers"]]}]
+    (d / "manifest.json").write_bytes(canonical_json_bytes(docker_manifest))
+
 
 def _tarinfo(name: str, is_dir: bool, size: int = 0) -> tarfile.TarInfo:
     ti = tarfile.TarInfo(name)
@@ -127,6 +138,28 @@ def _tarinfo(name: str, is_dir: bool, size: int = 0) -> tarfile.TarInfo:
     return ti
 
 
+def _write_entries(entries, out_tar: Path | str, open_src) -> Dict[str, Any]:
+    """entries: sorted [(rel, is_dir, size)], open_src(rel) -> readable file object."""
+    out_tar = Path(out_tar)
+    out_tar.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_tar.with_name(out_tar.name + ".tmp")
+    with open(tmp, "wb") as raw:
+        hw = _HashingWriter(raw)
+        with tarfile.open(fileobj=hw, mode="w", format=tarfile.GNU_FORMAT) as tf:
+            for rel, is_dir, size in entries:
+                if is_dir:
+                    tf.addfile(_tarinfo(rel, True))
+                else:
+                    f = open_src(rel)
+                    try:
+                        tf.addfile(_tarinfo(rel, False, size), f)
+                    finally:
+                        f.close()
+        hw.flush()
+    os.replace(tmp, out_tar)
+    return {"sha256": hw.h256.hexdigest(), "sha512": hw.h512.hexdigest(), "length": hw.length}
+
+
 def write_canonical_tar(layout_dir: Path | str, out_tar: Path | str) -> Dict[str, Any]:
     """Write a deterministic tar of ``layout_dir``; return sha256/sha512/length of the tar."""
     d = Path(layout_dir)
@@ -135,24 +168,96 @@ def write_canonical_tar(layout_dir: Path | str, out_tar: Path | str) -> Dict[str
         dirs.sort()
         rel_root = Path(root).relative_to(d)
         for name in dirs:
-            entries.append(((rel_root / name).as_posix(), True))
+            entries.append(((rel_root / name).as_posix(), True, 0))
         for name in sorted(files):
-            entries.append(((rel_root / name).as_posix(), False))
+            rel = (rel_root / name).as_posix()
+            entries.append((rel, False, (d / rel).stat().st_size))
     entries.sort(key=lambda e: e[0])
+    return _write_entries(entries, out_tar, lambda rel: open(d / rel, "rb"))
 
-    out_tar = Path(out_tar)
-    out_tar.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_tar.with_name(out_tar.name + ".tmp")
-    with open(tmp, "wb") as raw:
-        hw = _HashingWriter(raw)
-        with tarfile.open(fileobj=hw, mode="w", format=tarfile.GNU_FORMAT) as tf:
-            for rel, is_dir in entries:
-                if is_dir:
-                    tf.addfile(_tarinfo(rel, True))
-                else:
-                    p = d / rel
-                    with open(p, "rb") as f:
-                        tf.addfile(_tarinfo(rel, False, p.stat().st_size), f)
-        hw.flush()
-    os.replace(tmp, out_tar)
-    return {"sha256": hw.h256.hexdigest(), "sha512": hw.h512.hexdigest(), "length": hw.length}
+
+class _ConcatReader:
+    """Read a list of files as one stream (reassembly of a CCM file entry from its chunks)."""
+
+    def __init__(self, paths):
+        self._paths = list(paths)
+        self._f = None
+
+    def read(self, n: int = -1) -> bytes:
+        out = bytearray()
+        while n < 0 or len(out) < n:
+            if self._f is None:
+                if not self._paths:
+                    break
+                self._f = open(self._paths.pop(0), "rb")
+            b = self._f.read(-1 if n < 0 else n - len(out))
+            if not b:
+                self._f.close()
+                self._f = None
+                continue
+            out += b
+        return bytes(out)
+
+    def close(self) -> None:
+        if self._f is not None:
+            self._f.close()
+        self._f = None
+
+
+def write_canonical_tar_from_parts(parts: Dict[str, list], out_tar: Path | str) -> Dict[str, Any]:
+    """Same canonical tar as ``write_canonical_tar`` of the reassembled layout, written directly from
+    the parts (rel path -> ordered list of part files, e.g. CCM chunks) without materialising the
+    layout directory. Directories are the ancestors of the files (a reassembled layout has no others)."""
+    files = {}
+    dirs = set()
+    for rel, srcs in parts.items():
+        rel = _safe_rel(rel)
+        files[rel] = [Path(x) for x in srcs]
+        p = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        while p:
+            dirs.add(p)
+            p = p.rsplit("/", 1)[0] if "/" in p else ""
+    entries = [(d, True, 0) for d in dirs]
+    entries += [(rel, False, sum(x.stat().st_size for x in srcs)) for rel, srcs in files.items()]
+    entries.sort(key=lambda e: e[0])
+    return _write_entries(entries, out_tar, lambda rel: _ConcatReader(files[rel]))
+
+
+def _safe_rel(rel: str) -> str:
+    r = rel.replace("\\", "/")
+    if r.startswith("/") or any(seg in ("", ".", "..") for seg in r.split("/")):
+        raise ValueError(f"unsafe layout path {rel!r}")
+    return r
+
+
+class TarLayout:
+    """Read-only view of an OCI layout stored in an uncompressed tar (e.g. the canonical target)."""
+
+    def __init__(self, tar_path: Path | str):
+        self.path = Path(tar_path)
+        self._tf = tarfile.open(self.path, "r:")
+        self._m = {}
+        for m in self._tf.getmembers():
+            n = m.name
+            while n.startswith("./"):
+                n = n[2:]
+            self._m[n.rstrip("/")] = m
+
+    def exists(self, rel: str) -> bool:
+        return rel in self._m and self._m[rel].isfile()
+
+    def open(self, rel: str):
+        f = self._tf.extractfile(self._m[rel])
+        if f is None:
+            raise FileNotFoundError(rel)
+        return f
+
+    def read_bytes(self, rel: str) -> bytes:
+        with self.open(rel) as f:
+            return f.read()
+
+    def close(self) -> None:
+        self._tf.close()
+
+    def __str__(self) -> str:
+        return str(self.path)

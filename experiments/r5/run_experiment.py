@@ -22,7 +22,8 @@ from pathlib import Path
 
 import yaml
 
-from harness import MANIFEST, MODES, REPO, Server, ecu_run, env_fingerprint, podman_reset, read_metrics, settings, state
+from harness import (MANIFEST, MODES, REPO, Server, ecu_run, env_fingerprint, podman_reset, read_metrics, scan_cache_reset,
+                     settings, state)
 
 RESULTS = Path(__file__).resolve().parent / "results"
 
@@ -89,6 +90,8 @@ def main():
         run_id = uuid.uuid4().hex[:12]
         restore = json.loads(state("restore", spec["state"]))
         podman_reset(cfg.get("container_reset", "candidates"))
+        if cfg.get("scan_cache_reset", True) and "static" in stages:
+            scan_cache_reset()
         srv.replay(None)
         if "replay" in spec:
             srv.activate("ivi_2.0.0")
@@ -112,6 +115,7 @@ def main():
             "config_hash": cfg_hash, "env_fingerprint": env_fp, "host": socket.gethostname(),
             "device_id": settings.env_str("MUCA_DEVICE_ID", socket.gethostname()), "artifact": art, "mode": mode, "run_index": i,
             "isolation_profile": extra_env["MUCA_ISOLATION_PROFILE"], "transfer": extra_env["MUCA_TRANSFER"],
+            "chunk_workers": res.get("chunk_workers"), "image_flow": res.get("image_flow"),
             "stages": stages, "exit_code": rc, "wall_sec": round(time.time() - t0, 3),
             "initial_state": spec["state"], "state_checksum": restore.get("checksum"),
             "state_checksum_ok": restore.get("matches_snapshot"),

@@ -38,8 +38,9 @@ save() {   # tag out-name
   echo "[save] $OUT/$2.tar ($(du -h "$OUT/$2.tar" | cut -f1))"
 }
 
-podman pull --platform "$PLATFORM" "$BASE_V1_IMAGE"
-podman pull --platform "$PLATFORM" "$BASE_V2_IMAGE"
+for b in "$BASE_V1_IMAGE" "$BASE_V2_IMAGE"; do
+  podman image exists "$b" || podman pull --platform "$PLATFORM" "$b"   # local base images are used as-is
+done
 
 # --- benign releases (protected verification module as its own top layer)
 build localhost/ivi:1.0.0 containerfiles/Containerfile.release --build-arg BASE="$BASE_V1_IMAGE" --build-arg PROBE=verify-probe-v1

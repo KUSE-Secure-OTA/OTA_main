@@ -30,7 +30,9 @@ def _exp(days=1):
 # ---------------------------------------------------------------- canonical tar
 def _layout(d: Path, payload: bytes = b"x" * 1000):
     (d / "blobs" / "sha256").mkdir(parents=True)
-    (d / "blobs" / "sha256" / "aa").write_bytes(payload)
+    (d / "blobs" / "sha256" / "aa").write_text('{"schemaVersion":2,"config":{"digest":"sha256:cc"},"layers":[{"digest":"sha256:ll"}]}')
+    (d / "blobs" / "sha256" / "cc").write_text("{}")
+    (d / "blobs" / "sha256" / "ll").write_bytes(payload)
     (d / "index.json").write_text('{"schemaVersion":2,"manifests":[{"digest":"sha256:aa","annotations":{"a":"b"}}]}')
     (d / "oci-layout").write_text('{"imageLayoutVersion": "1.0.0"}')
     (d / "manifest.json").write_text("[]")
@@ -42,7 +44,9 @@ def test_canonical_tar_is_deterministic(tmp_path):
     _layout(b)
     canon.normalize_oci_layout(a)
     canon.normalize_oci_layout(b)
-    assert not (a / "manifest.json").exists()
+    # pre-existing docker manifest replaced by the canonical Docker-compatible one
+    assert json.loads((a / "manifest.json").read_text()) == [
+        {"Config": "blobs/sha256/cc", "Layers": ["blobs/sha256/ll"], "RepoTags": ["localhost/muca-candidate:latest"]}]
     ha = canon.write_canonical_tar(a, tmp_path / "a.tar")
     hb = canon.write_canonical_tar(b, tmp_path / "b.tar")
     assert ha == hb
@@ -221,3 +225,32 @@ def test_cross_check():
     bad["signed"]["targets"]["ivi_2.0.0"]["length"] = 4
     with pytest.raises(MetadataError):
         Verifier.cross_check(d, bad)
+
+
+def test_tar_from_parts_matches_layout(tmp_path):
+    """Optimised reassembly (chunks -> canonical tar) yields the same target as layout -> tar."""
+    import os
+    from muca_common import canon, oci
+    lay = tmp_path / "lay"
+    (lay / "blobs/sha256").mkdir(parents=True)
+    data = {"index.json": b'{"manifests":[{"digest":"sha256:aa"}]}', "oci-layout": b'{"imageLayoutVersion":"1.0.0"}',
+            "blobs/sha256/aa": b'{"config":{"digest":"sha256:bb"},"layers":[]}', "blobs/sha256/bb": os.urandom(5000)}
+    parts, i = {}, 0
+    for rel, b in data.items():
+        (lay / rel).write_bytes(b)
+        srcs = []
+        for off in range(0, len(b), 1500):
+            c = tmp_path / f"c{i}"
+            c.write_bytes(b[off:off + 1500])
+            srcs.append(c)
+            i += 1
+        parts[rel] = srcs
+    a = canon.write_canonical_tar(lay, tmp_path / "a.tar")
+    b = canon.write_canonical_tar_from_parts(parts, tmp_path / "b.tar")
+    assert a == b
+    assert (tmp_path / "a.tar").read_bytes() == (tmp_path / "b.tar").read_bytes()
+    tl = canon.TarLayout(tmp_path / "b.tar")
+    assert oci.read_image(tl)["config_digest"] == "sha256:bb"
+    import pytest
+    with pytest.raises(ValueError):
+        canon.write_canonical_tar_from_parts({"../x": parts["index.json"]}, tmp_path / "c.tar")

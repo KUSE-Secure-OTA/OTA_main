@@ -44,6 +44,18 @@
 
 재실험 대상과 순서는 `REEXPERIMENT.md`에 정리했다.
 
+### 1-2. 성능 최적화 (3차, 상세는 `PERFORMANCE.md`)
+
+| 항목 | 이전 | 현재 기본값 | 되돌리기 |
+|---|---|---|---|
+| 서버 HTTPS | Flask 개발 서버(단일 프로세스) | gunicorn 4 프로세스 × 8 스레드 | `MUCA_HTTP_SERVER=flask` |
+| 청크 다운로드 | 순차 1개 연결, 재시도 없음 | 병렬 8개(keep-alive 연결 풀), 일시 오류 2회 재시도(해시 불일치는 재시도 안 함) | `MUCA_CHUNK_WORKERS=1`, `MUCA_CHUNK_RETRIES=0` |
+| 재조립 | 청크 → 레이아웃 디렉터리 → 정규 tar (이미지 크기만큼 2번 기록) | 청크 → 정규 tar 직접 기록하면서 해시(1번 기록). protected-content 판정은 tar에서 직접 읽음 | `MUCA_IMAGE_FLOW=legacy` |
+| static 입력 | `podman load` + `podman save`(docker-archive) | 검증된 target tar를 Trivy·정책 평가가 직접 읽음(서버가 Docker 호환 `manifest.json` 추가) | 〃 |
+| dynamic 판정 보정 | — | 런타임 bind mount 파일(`/etc/hosts` 등) 오탐 제외, `--log-driver=k8s-file` 고정 | `policy.json` `diff_ignore`, `common_args` |
+| 설치 | `podman load` 한 번 더 | dynamic 단계에서 적재한 이미지를 PASS 후 유지, 설치는 태그 변경만 | 〃 |
+| Trivy 캐시 | 실행 간 공유(뒤 실행이 빨라짐) | 하니스가 실행마다 scan 캐시 삭제(실행 독립), 한 실행 안의 4회 호출은 공유 | 설정 `scan_cache_reset: false` |
+
 ## 2. 서버 쪽 변경
 
 - **정규 OCI 레이아웃/tar**: 업로드 이미지를 정규화(docker 전용 파일 제거, index.json ref 고정)하고 결정적 tar를 target 파일로 쓴다. 차량이 같은 tar를 재구성해 target 해시를 확인할 수 있다. 같은 구성을 다른 이름으로 재배포하면 청크가 완전히 같아진다(complete-reuse 시나리오).

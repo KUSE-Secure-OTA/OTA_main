@@ -41,6 +41,26 @@ def _run(cmd: List[str], timeout: float, check: bool = False) -> subprocess.Comp
         raise DynamicTimeout(" ".join(cmd[:3])) from e
 
 
+def _restricted_changes(changed: List[str], restricted: tuple, ignore: List[str]) -> List[str]:
+    """Changed paths under restricted prefixes, minus runtime-managed files (bind-mounted by the
+    runtime even with --read-only, e.g. /etc/hosts) and directory entries that are only reported
+    because something below them changed."""
+    ign = set(ignore)
+    real = [p for p in changed if p not in ign]
+    out = []
+    for p in real:
+        if not p.startswith(restricted):
+            continue
+        pre = p.rstrip("/") + "/"
+        below = [q for q in changed if q != p and q.startswith(pre)]
+        if below:
+            continue  # directory entry: its changed children are reported (and judged) themselves
+        if any(i.startswith(pre) for i in ign):
+            continue  # directory reported as changed only because the runtime bind-mounts files into it
+        out.append(p)
+    return out
+
+
 def podman_load(archive: str, timeout: float = 1800) -> str:
     r = _run(["podman", "load", "--input", archive], timeout, check=True)
     out = (r.stdout or "") + "\n" + (r.stderr or "")
@@ -67,19 +87,21 @@ class PodmanDynamicVerifier:
         return left
 
     def _base_args(self) -> List[str]:
-        args = list(self.policy["profiles"][self.profile]["args"])
+        args = list(self.policy.get("common_args") or []) + list(self.policy["profiles"][self.profile]["args"])
         for k, v in (self.policy.get("env") or {}).items():
             args += ["-e", f"{k}={v}"]
         args += ["-v", f"{self.inputs}:/muca-in:ro"]
         return args
 
-    def run(self, archive: str, image_name: str, report_path: Path) -> Dict[str, Any]:
+    def run(self, archive: str, image_name: str, report_path: Path, keep_image: bool = False) -> Dict[str, Any]:
         """One bounded runtime verification in a single ephemeral container execution.
 
         Timings (Fig. 7): image_loading_ms, container_startup_ms (until the policy ``ready``
         condition holds), runtime_verification_ms (probes + process snapshots + write check);
         inside runtime verification: scenario_ms (probes, A3-3 timeout basis) and
         observation_ms. teardown_ms is reported separately (residual overhead).
+        keep_image: on PASS keep the loaded candidate (tag ``localhost/<name>:under-test``, returned as
+        ``kept_ref``) so that installation only re-tags it instead of loading the archive again.
         """
         pol = self.policy
         deadline = time.monotonic() + self.timeout
@@ -174,7 +196,8 @@ class PodmanDynamicVerifier:
             restricted = tuple(pol.get("restricted_paths") or [])
             diff = _run(["podman", "diff", name], 60).stdout.splitlines()
             changed = [l.split(None, 1)[1] for l in diff if len(l.split(None, 1)) == 2]
-            bad = [p for p in changed if p.startswith(restricted)]
+            bad = _restricted_changes(changed, restricted, pol.get("diff_ignore") or [])
+            extra["diff"] = changed[:50]
             if hits or bad:
                 findings.append({"reason": "RUNTIME_RESTRICTED_WRITE", "detail": {"log_patterns": hits, "changed": bad[:20]}})
                 lines.append(f"[FAIL] sensitive write attempt: patterns={hits} changed={bad[:5]}")
@@ -200,12 +223,18 @@ class PodmanDynamicVerifier:
             t0 = time.perf_counter()
             if started:
                 _run(["podman", "rm", "-f", "-v", "-t", "0", name], 120)
-            for ref in {test_ref, loaded_ref} - {None}:
-                _run(["podman", "rmi", "-f", ref], 120)
+            keep = keep_image and result.get("decision") == "PASS"
+            if keep:
+                if loaded_ref and loaded_ref != test_ref:
+                    _run(["podman", "untag", loaded_ref, loaded_ref], 60)
+                extra["kept_ref"] = test_ref
+            else:
+                for ref in {test_ref, loaded_ref} - {None}:
+                    _run(["podman", "rmi", "-f", ref], 120)
             timings["teardown_ms"] = (time.perf_counter() - t0) * 1000
             extra["residue"] = {
                 "containers": _run(["podman", "ps", "-a", "--filter", f"name={name}", "--format", "{{.Names}}"], 60).stdout.split(),
-                "images": _run(["podman", "images", "-q", "--filter", f"reference={test_ref}"], 60).stdout.split(),
+                "images": [] if keep else _run(["podman", "images", "-q", "--filter", f"reference={test_ref}"], 60).stdout.split(),
             }
             lines.append(f"[INFO] residue: {extra['residue']}")
             report_path.parent.mkdir(parents=True, exist_ok=True)

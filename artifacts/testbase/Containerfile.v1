@@ -1,0 +1,12 @@
+# Small stand-in for the Head Unit base image (functional tests without the real 860 MB image).
+# APT_MIRROR: optional https mirror when plain-HTTP apt is blocked (e.g. https://mirror.kakao.com/ubuntu);
+# then also pass a CA bundle in the build context as ca-certificates.crt.
+FROM docker.io/library/ubuntu:22.04
+ARG APT_MIRROR=
+COPY . /tmp/ctx
+RUN if [ -n "$APT_MIRROR" ]; then mkdir -p /etc/ssl/certs && cp /tmp/ctx/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt && \
+      sed -i "s#http://archive.ubuntu.com/ubuntu#$APT_MIRROR#; s#http://security.ubuntu.com/ubuntu#$APT_MIRROR#" /etc/apt/sources.list; fi; \
+    mkdir -p /app && cp /tmp/ctx/Head_Unit_app /tmp/ctx/HU.sh /app/ && chmod +x /app/* && rm -rf /tmp/ctx && \
+    head -c 40000000 /dev/urandom > /app/assets_base.bin
+ENV XDG_RUNTIME_DIR=/tmp/runtime HU_VERSION=1
+ENTRYPOINT ["/app/HU.sh"]

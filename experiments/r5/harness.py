@@ -93,6 +93,14 @@ def podman_reset(policy: str) -> None:
     subprocess.run(["podman", "image", "prune", "-f"], capture_output=True)
 
 
+def scan_cache_reset() -> None:
+    """Clear Trivy's scan (layer-analysis) cache so every run analyses the image from scratch;
+    the vulnerability DB is kept. Within one run the four Trivy calls still share the cache."""
+    r = subprocess.run(["trivy", "clean", "--scan-cache"], capture_output=True)
+    if r.returncode != 0:  # older Trivy
+        subprocess.run(["trivy", "image", "--clear-cache"], capture_output=True)
+
+
 def read_metrics(path: Path) -> List[Dict[str, Any]]:
     if not path.exists():
         return []

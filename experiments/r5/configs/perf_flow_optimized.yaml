@@ -1,0 +1,11 @@
+# Performance comparison on the Pi: image I/O flow 'optimized' (MUCA_IMAGE_FLOW), benign, all-chunk transfer, full pipeline.
+# Compare with perf_flow_legacy.yaml -> choose the default before the campaign.
+name: perf_flow_optimized
+modes: [stateless+muca]
+artifacts: [benign]
+runs: 3
+transfer: all
+stages: [metadata, transfer, static, dynamic, install]
+container_reset: candidates
+run_timeout_sec: 3600
+env: {MUCA_IMAGE_FLOW: optimized}

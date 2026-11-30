@@ -23,14 +23,8 @@ class MQTTBus:
         cert_p = MQTT_CERT
         key_p  = MQTT_KEY
 
-        self.client.tls_set(
-            ca_certs=ca_p,
-            certfile=cert_p,
-            keyfile=key_p,
-            tls_version=ssl.PROTOCOL_TLSv1_2,
-        )
-        from muca_common import settings
-        self.client.tls_insecure_set(settings.mqtt_tls_insecure())
+        from muca_common import settings, tls
+        tls.configure_mqtt_tls(self.client, ca_p, cert_p, key_p, settings.mqtt_tls_insecure())
 
     def _on_connect(self, client, userdata, flags, rc, properties=None):
         log.info(f"MQTT connected rc={rc}")

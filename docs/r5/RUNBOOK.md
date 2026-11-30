@@ -200,7 +200,11 @@ scripts/vehicle_run.sh --baseline-mode stateful --muca          # stateful+muca
 scripts/release.sh metrics > experiments/r5/results/summary/ccm_generation.csv    # 서버에서
 ```
 
+## 6-2. 성능 설정과 RPi 없이 기능 검증
+
+청크 동시 요청 수, 이미지 I/O 흐름(optimized/legacy), podman 저장소 드라이버 확인, PC에서 podman·trivy 컨테이너로 전체 파이프라인을 돌리는 방법은 [PERFORMANCE.md](PERFORMANCE.md)에 있다.
+
 ## 7. 확인 사항
 
 - 로컬(WSL2, Docker 브로커)에서 검증한 범위: 메타데이터 검증 전체, stateful 규칙, CCM 서명, 이력 정책, 청크·target 해시 검증, protected-content 판정, replay, 하니스·분석, Docker/스크립트 서버.
-- **이 PC에 podman·trivy가 없어 RPi에서 처음 확인해야 하는 부분**: `podman load`로 정규 OCI tar 적재, static 단계 전체(오프라인 Trivy), Podman dynamic backend(판정 흐름은 stub 테스트만), 설치(`install` 단계), `artifacts/build_artifacts.sh`. 확인 순서는 REEXPERIMENT.md 3절.
+- podman·trivy 경로(적재, static, dynamic, 설치, artifact 빌드)는 PC의 podman 컨테이너에서 x86·테스트 이미지로 12개 artifact 모두 확인했다(PERFORMANCE.md 4-1). **RPi에서 남은 확인**: arm64·실제 Head Unit 이미지에서 headless 실행, dynamic 정책 보정, 저장소 드라이버, 시간 측정. 순서는 REEXPERIMENT.md 3절.

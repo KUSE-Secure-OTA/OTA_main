@@ -70,10 +70,23 @@
     "/home",
     "/var/lib"
   ],
+  "diff_ignore": [
+    "/etc/hosts",
+    "/etc/hostname",
+    "/etc/resolv.conf",
+    "/etc/mtab",
+    "/run/.containerenv",
+    "/run/secrets"
+  ],
+  "_diff_ignore_comment": "files the runtime bind-mounts into every container (also with --read-only); not writes by the candidate",
   "write_error_patterns": [
     "Read-only file system",
     "EROFS"
   ],
+  "common_args": [
+    "--log-driver=k8s-file"
+  ],
+  "_common_args_comment": "applied to every profile: file-based container logs so the write-error patterns can be read regardless of journald availability",
   "profiles": {
     "current": {
       "_comment": "Manuscript V-C2: default runtime namespaces + read-only root filesystem, ephemeral (removed after verification by podman rm -f -v). Podman's --read-only keeps /tmp, /var/tmp, /run as tmpfs (read-only-tmpfs=true), which are not restricted paths.",

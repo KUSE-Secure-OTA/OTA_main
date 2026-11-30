@@ -1,0 +1,3 @@
+FROM localhost/fakehu:1
+RUN head -c 15000000 /dev/urandom > /app/assets_v2.bin
+ENV HU_VERSION=2

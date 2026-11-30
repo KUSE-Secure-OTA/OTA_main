@@ -1,0 +1,4 @@
+#!/bin/bash
+# stand-in for the Qt Head Unit application: stays in the foreground like a GUI app
+echo "[HU] Head Unit started (QT_QPA_PLATFORM=${QT_QPA_PLATFORM:-unset}) version ${HU_VERSION:-?}"
+while true; do sleep 2; done

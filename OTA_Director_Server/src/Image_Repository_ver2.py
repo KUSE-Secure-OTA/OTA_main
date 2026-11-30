@@ -18,6 +18,7 @@ Run from OTA_Director_Server/src (relative paths are kept for compatibility).
 import json
 import os
 import ssl
+import sys
 import threading
 import time
 from pathlib import Path
@@ -153,6 +154,29 @@ class FlaskServer:
             return jsonify({"replay": body.get("name")})
 
     def run(self):
+        """HTTP backend: MUCA_HTTP_SERVER=gunicorn (default when installed; multi-process, so TLS and file
+        serving of concurrent chunk requests are not serialised by one Python process) or flask
+        (pre-R5 single-process development server)."""
+        backend = settings.env_str("MUCA_HTTP_SERVER", "gunicorn")
+        if backend == "gunicorn":
+            try:
+                import gunicorn  # noqa: F401
+            except ImportError:
+                print("[Image] gunicorn not installed -> flask development server")
+                backend = "flask"
+        if backend == "gunicorn":
+            import atexit
+            import subprocess
+            import sys
+            workers = settings.env_int("MUCA_HTTP_WORKERS", min(4, os.cpu_count() or 1))
+            threads = settings.env_int("MUCA_HTTP_THREADS", 8)
+            cmd = [sys.executable, "-m", "gunicorn", "-k", "gthread", "-w", str(workers), "--threads", str(threads),
+                   "-b", f"{self.host}:{self.port}", "--certfile", self.cert, "--keyfile", self.key,
+                   "--timeout", "600", "--graceful-timeout", "5", "wsgi:app"]
+            self.proc = subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent))
+            atexit.register(self.proc.terminate)
+            print(f"[Image] gunicorn HTTPS on {self.host}:{self.port} (workers={workers}, threads={threads})")
+            return
         threading.Thread(
             target=self.app.run,
             kwargs={"host": self.host, "port": self.port, "ssl_context": (self.cert, self.key), "threaded": True},
@@ -161,8 +185,8 @@ class FlaskServer:
 
 
 def configure_tls(client, ca_cert, client_cert, client_key):
-    client.tls_set(ca_certs=ca_cert, certfile=client_cert, keyfile=client_key, tls_version=ssl.PROTOCOL_TLSv1_2)
-    client.tls_insecure_set(settings.mqtt_tls_insecure())
+    from muca_common import tls
+    tls.configure_mqtt_tls(client, ca_cert, client_cert, client_key, settings.mqtt_tls_insecure())
 
 
 class MqttFrontend:
@@ -229,6 +253,8 @@ class TargetsWatcher(FileSystemEventHandler):
 
 
 def main():
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run atexit hooks (stops gunicorn) on kill
     FlaskServer().run()
     print("[Image] Flask repository server started")
     MqttFrontend().start()

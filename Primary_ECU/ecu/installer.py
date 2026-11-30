@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
@@ -42,13 +43,14 @@ class TransferError(Exception):
 
 class Installer:
     def __init__(self, storage: Optional[Storage] = None, download_dir: Path | str = "./downloads",
-                 https_verify: Any = False, workers: int = 1):
+                 https_verify: Any = False, workers: int = 1, retries: int = 0):
         self.storage = storage
         self.dl = Path(download_dir).resolve()
         self.chunk_dir = self.dl / "chunk_storage"
         self.chunk_dir.mkdir(parents=True, exist_ok=True)
         self.verify = https_verify
         self.workers = max(1, int(workers))
+        self.retries = max(0, int(retries))
         self.last_ccm_bytes: Optional[int] = None
         self.session = self._make_session()
 
@@ -92,6 +94,17 @@ class Installer:
                 "to_download": todo, "n_download": len(todo), "mode": mode}
 
     def _download_one(self, base_url: str, h: str) -> int:
+        """Download one chunk; transient transport errors are retried (``retries``), a hash mismatch never."""
+        for attempt in range(self.retries + 1):
+            try:
+                return self._download_once(base_url, h)
+            except TransferError as e:
+                if e.reason != "CHUNK_DOWNLOAD_FAILED" or attempt == self.retries:
+                    raise
+                time.sleep(min(2.0, 0.2 * (2 ** attempt)))
+        raise AssertionError("unreachable")
+
+    def _download_once(self, base_url: str, h: str) -> int:
         url = f"{base_url.rstrip('/')}/chunks/{h}"
         out = self.chunk_dir / h
         tmp = self.chunk_dir / (h + ".part")
@@ -148,6 +161,24 @@ class Installer:
                     with open(p, "rb") as r:
                         shutil.copyfileobj(r, w, 1024 * 1024)
         return layout
+
+    def reassemble_to_target(self, ccm: Dict[str, Any], image_name: str) -> (Path, Dict[str, Any]):
+        """Optimised reassembly: write the canonical target tar straight from the chunks (no layout
+        directory on disk) while hashing it; the result is identical to reassemble()+canonical_target()."""
+        parts = {}
+        for rel, ids in ccm["signed"]["chunks"].items():
+            srcs = []
+            for h in ids:
+                p = self.chunk_dir / h
+                if not p.is_file():
+                    raise TransferError("CHUNK_MISSING", h)
+                srcs.append(p)
+            parts[rel] = srcs
+        out = self.dl / f"{image_name}.oci.tar"
+        try:
+            return out, canon.write_canonical_tar_from_parts(parts, out)
+        except ValueError as e:
+            raise TransferError("CCM_FORMAT", str(e))
 
     def canonical_target(self, layout: Path, image_name: str) -> (Path, Dict[str, Any]):
         out = self.dl / f"{image_name}.oci.tar"
@@ -226,12 +257,15 @@ class Installer:
         return res
 
     # ------------------------------------------------------------------ install / cleanup
-    def install(self, target_tar: Path, ecu: str, version: str, run: bool = False) -> str:
-        ref = podman_load(str(target_tar))
+    def install(self, target_tar: Path, ecu: str, version: str, run: bool = False,
+                preloaded_ref: Optional[str] = None) -> str:
+        """Install = make the verified image the ECU's current image. If the dynamic stage kept the
+        loaded candidate (optimised flow), only re-tag it; otherwise podman load the target."""
+        ref = preloaded_ref or podman_load(str(target_tar))
         final = f"localhost/{ecu}:{version}"
         subprocess.run(["podman", "tag", ref, final], check=True)
         if ref != final:
-            subprocess.run(["podman", "untag", ref], check=False, capture_output=True)
+            subprocess.run(["podman", "untag", ref, ref], check=False, capture_output=True)  # drop only this name
         if run:
             from utils.fastcdc_chunking import run_container
             run_container(final)
