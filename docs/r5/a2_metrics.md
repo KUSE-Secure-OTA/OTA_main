@@ -1,6 +1,6 @@
 # A2 지표 정의와 측정 방법
 
-모든 차량 측 구간은 Primary ECU 프로세스에서 `time.perf_counter()`로 잰다(ms). 구간이 끝날 때 한 행을 `metrics_*.tsv`에 쓰고, 하니스가 실행별 JSONL에 옮긴다.
+모든 차량 측 구간은 Primary ECU 프로세스에서 `time.perf_counter()`(단조 시계)로 잰다(ms). Static 하위 구간은 `run_all.sh`에서 `/proc/uptime`(단조, 10 ms 해상도)으로 잰다. 벽시계(`date`)는 NTP 보정 때 값이 튀어서 쓰지 않는다(PC 테스트에서 3 s 오차 확인). 구간이 끝날 때 한 행을 `metrics_*.tsv`에 쓰고, 하니스가 실행별 JSONL에 옮긴다.
 
 ## 자원 지표
 
@@ -13,7 +13,8 @@ Table 8 행 값(`analyze.py` `TABLE8_ROWS`): 한 실행에서 행에 속한 구�
 
 | Table 8 행 | 포함 구간 |
 |---|---|
-| Metadata verification | Director / Image Metadata Verification, Cross check, CCM Download, Delegated CCM Verification, Trusted Metadata Commit |
+| Metadata verification | Director / Image Metadata Verification, Cross check, CCM Download, Delegated CCM Verification |
+| Stateful metadata check (A1) | Stateful Check: Director / Image / CCM, Trusted Metadata Commit |
 | Image transfer (baseline) | Download Images, Target Verification |
 | Chunk-based verification | Download Chunks, Reassemble chunks, Final Target Verification |
 | History + protected-content | History Comparison, Protected-Content Check |
@@ -29,7 +30,7 @@ Table 8 행 값(`analyze.py` `TABLE8_ROWS`): 한 실행에서 행에 속한 구�
 | CCM 전송 (차량) | delegated Targets 다운로드 | `CCM Download`, `info.ccm_wire_bytes` |
 | 이력 비교 | 다운로드 전 ΔV·ΔC 판정 | `History Comparison` |
 | protected-content | 재조립 후 | `Protected-Content Check` |
-| Static 하위 단계 | Trivy 4회 순차 호출과 정책 평가 | `Static: sbom / vuln / license / secret / policy` |
+| Static 하위 단계 | Trivy 4회 순차 호출, config 검사(ENTRYPOINT/CMD/history), 나머지 정책 평가 | `Static: sbom / vuln / license / secret / config / policy` |
 | Dynamic 하위 단계 (Fig. 7) | image loading, container startup, runtime verification, teardown; runtime 안의 scenario(probe)·observation | `Dynamic: …` |
 | 신뢰 메타데이터 크기 (A1) | stateful 저장 파일 bytes | `info.trusted_store_bytes` |
 

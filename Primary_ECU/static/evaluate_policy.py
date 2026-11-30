@@ -313,7 +313,9 @@ def main() -> int:
         reasons.append(f"Secret leakage in sensitive paths: {len(sensitive_hits)} findings (e.g., {sample})")
         codes.append("STATIC_SECRET")
 
-    # 4. Entrypoint/CMD/history => FAIL if malicious pattern
+    # 4. Entrypoint/CMD/history => FAIL if malicious pattern (config inspection, timed separately for A2)
+    import time as _time
+    _t_cfg = _time.perf_counter()
     try:
         txt = extract_image_config_text(args.archive)
         if txt and MALICIOUS_RE.search(txt):
@@ -322,6 +324,7 @@ def main() -> int:
     except Exception as e:
         warnings.append(f"Failed to inspect image config (non-fatal): {e}")
         warn_codes.append("STATIC_CONFIG_UNREADABLE")
+    config_ms = (_time.perf_counter() - _t_cfg) * 1000.0
 
     # 5. CVE => WARN only
     vc = vuln_counts(cve)
@@ -337,6 +340,7 @@ def main() -> int:
             "reasons": reasons, "warnings": warnings,
             "forbidden": forbidden, "license_fail": sorted(lic_fail), "license_warn": sorted(lic_warn),
             "secret_hits": len(sensitive_hits), "vuln_counts": vc,
+            "substep_ms": {"config": config_ms},
         }, indent=2), encoding="utf-8")
 
     if reasons:

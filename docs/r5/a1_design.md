@@ -11,9 +11,9 @@
                "delegated:targets/ivi/ivi_image/ivi_2.0.0.json": {...}}}}
 ```
 
-- 저장소별(Director / Image), 역할별(timestamp, snapshot, targets, delegated Targets 문서별)로 마지막으로 신뢰한 `version`, canonical `signed`의 SHA-256, `expires`.
+- 저장소별(Director / Image), 역할별(root, timestamp, snapshot, targets, delegated Targets 문서별)로 마지막으로 신뢰한 `version`, canonical `signed`의 SHA-256, `expires`.
 - delegated Targets(CCM)는 이미지별 별도 문서이므로 문서 경로를 키로 쓴다.
-- root는 차량에 프로비저닝된 로컬 파일이며 회전(rotation)은 구현 범위 밖이다.
+- root는 차량에 프로비저닝된 로컬 파일이며 회전(rotation)은 구현 범위 밖이다. 그래도 다른 역할과 같은 규칙으로 버전을 저장·검사한다(R5 체크리스트 A1: Root·Timestamp·Snapshot·Targets).
 
 ## 검사 규칙
 
@@ -32,9 +32,15 @@
 
 ## 저장 시점
 
-**메타데이터 검증 성공 시점**(Uptane 표준 동작). 한 업데이트 주기의 모든 메타데이터(Director 3개, Image 3개, MUCA 모드에서는 CCM)가 검증된 뒤 한 번에 저장한다. 설치 성공 여부와 무관하다. 따라서 메타데이터 검증 후 MUCA 단계에서 거부된 경우에도 신뢰 메타데이터는 갱신된다(콘텐츠 이력은 갱신되지 않는다).
+**메타데이터 검증 성공 시점**(Uptane 표준 동작). 2026-12-01 사용자 확인: 평가 목표가 "설치 이전까지의 검증 성공"이므로 설치 성공 시점이 아니라 이 시점을 유지한다. 한 업데이트 주기의 모든 메타데이터(Director 3개, Image 3개, MUCA 모드에서는 CCM)가 검증된 뒤 한 번에 저장한다. 설치 성공 여부와 무관하다. 따라서 메타데이터 검증 후 MUCA 단계에서 거부된 경우에도 신뢰 메타데이터는 갱신된다(콘텐츠 이력은 갱신되지 않는다).
 
 원자적 저장: 임시 파일 → `fsync` → `rename` → 디렉터리 `fsync`. 저장 후 파일 크기(bytes)를 결과 JSON `info.trusted_store_bytes`에 기록한다.
+
+## 계측
+
+버전 비교는 서명·만료·바인딩 검증과 분리해 `Stateful Check: Director / Image / CCM` 구간으로 기록하고, 저장은 `Trusted Metadata Commit` 구간이다. `analyze.py`의 Table 8 행 "Stateful metadata check (A1)"가 이 네 구간의 합이다. 저장 파일 크기는 `sizes.csv`의 `trusted_store_bytes`.
+
+PC 테스트(2026-11-30, 3개 설정 × 12개 × 2회 = 72/72 일치)에서 저장 파일은 stateful 1,360 B, stateful+MUCA 1,559 B(CCM 항목 포함)였다.
 
 ## 서버 쪽 전제
 

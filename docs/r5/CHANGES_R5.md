@@ -56,6 +56,16 @@
 | 설치 | `podman load` 한 번 더 | dynamic 단계에서 적재한 이미지를 PASS 후 유지, 설치는 태그 변경만 | 〃 |
 | Trivy 캐시 | 실행 간 공유(뒤 실행이 빨라짐) | 하니스가 실행마다 scan 캐시 삭제(실행 독립), 한 실행 안의 4회 호출은 공유 | 설정 `scan_cache_reset: false` |
 
+### 1-3. R5 체크리스트(A1~A3) 보완
+
+| 항목 | 내용 |
+|---|---|
+| A1 Root | 신뢰 저장소에 두 repository의 root 버전도 저장·검사 |
+| A1 저장 시점 | 메타데이터 검증 성공 시점 유지(사용자 확인: 평가 범위는 설치 이전까지) |
+| A1 계측 | 버전 비교를 `Stateful Check: Director / Image / CCM` 구간으로 분리 |
+| A2 static | config 검사(ENTRYPOINT/CMD/history)를 `Static: config`로 분리. 하위 구간 시계를 단조 시계로 변경 |
+| A3 | `dynamic_only.py --report-md`가 "Runtime isolation configuration" 표(항목 / 관찰값 / 목적, timeout 포함) 생성 |
+
 ## 2. 서버 쪽 변경
 
 - **정규 OCI 레이아웃/tar**: 업로드 이미지를 정규화(docker 전용 파일 제거, index.json ref 고정)하고 결정적 tar를 target 파일로 쓴다. 차량이 같은 tar를 재구성해 target 해시를 확인할 수 있다. 같은 구성을 다른 이름으로 재배포하면 청크가 완전히 같아진다(complete-reuse 시나리오).

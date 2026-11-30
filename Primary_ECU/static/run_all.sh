@@ -40,7 +40,8 @@ echo "[STATIC] trivy args: ${TRIVY_EXTRA_ARGS:-<none>} cache=${TRIVY_CACHE_DIR:-
 # Sub-step timing (R5 A2): wall-clock ns around each existing call; the calls themselves are unchanged.
 TIMINGS="$OUT/timings.tsv"
 printf 'step\tstart_ns\tend_ns\n' > "$TIMINGS"
-_t() { date +%s%N; }
+# monotonic clock (CLOCK_BOOTTIME via /proc/uptime, 10 ms resolution): unaffected by NTP / wall-clock steps
+_t() { awk '{printf "%.0f", $1 * 1000000000}' /proc/uptime; }
 
 echo "[SBOM] Generating SBOM..." >&2
 _s=$(_t)

@@ -52,6 +52,36 @@ def _podman_info():
             "podman": (d.get("version") or {}).get("Version")}
 
 
+def _isolation_table(eff, info, pol, args, total_timeout):
+    """Rows (item, applied value, purpose) from the *observed* settings; 'not applied' when absent."""
+    so = " ".join(eff.get("SecurityOpt") or [])
+    caps = eff.get("EffectiveCaps")
+    def na(v, unit=""):
+        return f"{v}{unit}" if v not in (None, 0, "", [], {}) else "not applied"
+    seccomp = ("custom: " + so) if "seccomp" in so else (
+        f"runtime default ({info.get('seccompProfilePath') or 'built-in'})" if info.get("seccompEnabled") else "not applied")
+    return [
+        ("Rootless runtime", str(info.get("rootless")), "container root is not host root"),
+        ("Network", eff.get("NetworkMode") or "default", "no external communication during verification (none) / runtime default"),
+        ("Read-only root filesystem", str(eff.get("ReadonlyRootfs")), "write attempts to restricted paths fail and are observable"),
+        ("Capabilities", f"{len(eff.get('CapDrop') or [])} dropped, effective: "
+                         + (", ".join(c.replace('CAP_', '') for c in caps) if caps else "none"),
+         "remove privileged kernel operations"),
+        ("no-new-privileges", "applied" if "no-new-privileges" in so else "not applied", "block privilege escalation via setuid binaries"),
+        ("Seccomp", seccomp, "restrict system calls"),
+        ("PIDs limit", na(eff.get("PidsLimit")), "bound process creation (fork bombs)"),
+        ("Memory limit", na(eff.get("Memory"), " B"), "bound memory use of the candidate"),
+        ("CPU limit", na((eff.get("NanoCpus") or 0) / 1e9 if eff.get("NanoCpus") else 0, " CPUs"), "bound CPU use of the candidate"),
+        ("Ephemeral instance", "removed after verification (podman rm -f -v)", "no state carried into the host or the next run"),
+        ("Headless execution", ", ".join(f"{k}={v}" for k, v in (pol.get("env") or {}).items()), "GUI application runs without a display"),
+        ("Startup / probe timeout", f"{pol.get('startup_timeout_sec')} s / {pol.get('probe_timeout_sec')} s",
+         "bounded verification; exceeding -> RUNTIME_TIMEOUT (FAIL)"),
+        ("Observation window", f"{pol.get('observe_sec')} s (snapshots every {pol.get('snapshot_interval_sec')} s)",
+         "process snapshots before/after the verification scenario"),
+        ("Overall dynamic-stage budget", f"{total_timeout:.0f} s", "upper bound of the whole stage"),
+    ]
+
+
 def _ceil_s(ms: float, factor: float, floor: float) -> int:
     return int(max(floor, math.ceil(ms * factor / 1000.0)))
 
@@ -116,7 +146,10 @@ def main():
               f"- generated: {datetime.now(timezone.utc).isoformat()} by Primary_ECU/tools/dynamic_only.py",
               f"- archive: `{a.archive}`", f"- profile args (policy.json): `{' '.join(prof['args'])}`",
               f"- full run args: `podman run -d --name muca-dyn-<id> {' '.join(v._base_args())} <image>:under-test`", "",
-              "## podman inspect of the verification container (HostConfig)", "", "| key | value |", "|---|---|"]
+              "## Runtime isolation configuration (observed values; draft of the manuscript table)", "",
+              "| Item | Value | Purpose |", "|---|---|---|"]
+        md += [f"| {a} | {b} | {c} |" for a, b, c in _isolation_table(eff, info, v.policy, a, a.timeout)]
+        md += ["", "## podman inspect of the verification container (HostConfig)", "", "| key | value |", "|---|---|"]
         md += [f"| {k} | `{json.dumps(val, ensure_ascii=False)}` |" for k, val in eff.items()]
         md += ["", "## podman info", "", "| key | value |", "|---|---|"]
         md += [f"| {k} | `{json.dumps(val, ensure_ascii=False)}` |" for k, val in info.items()]

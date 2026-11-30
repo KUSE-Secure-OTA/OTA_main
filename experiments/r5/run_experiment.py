@@ -108,7 +108,7 @@ def run_config(cfg: dict, cfg_text: str, dry_run: bool = False) -> Path:
         env.update({"MUCA_RUN_ID": run_id, "MUCA_ARTIFACT": art, "MUCA_RUN_INDEX": str(i),
                     "MUCA_CONFIG_HASH": cfg_hash, "OTA_METRICS_FILE": str(metrics_file),
                     "SYSTEM_NAME": mode, "TEST_CASE": art})
-        t0 = time.time()
+        t0 = time.perf_counter()
         rc = ecu_run(mode, stages, env, raw_dir / f"{run_id}.json", raw_dir / f"{run_id}.log", timeout,
                      cfg.get("extra_args"))
         res = json.loads((raw_dir / f"{run_id}.json").read_text()) if (raw_dir / f"{run_id}.json").exists() else {}
@@ -121,7 +121,7 @@ def run_config(cfg: dict, cfg_text: str, dry_run: bool = False) -> Path:
             "device_id": settings.env_str("MUCA_DEVICE_ID", socket.gethostname()), "artifact": art, "mode": mode, "run_index": i,
             "isolation_profile": extra_env["MUCA_ISOLATION_PROFILE"], "transfer": extra_env["MUCA_TRANSFER"],
             "chunk_workers": res.get("chunk_workers"), "image_flow": res.get("image_flow"),
-            "stages": stages, "exit_code": rc, "wall_sec": round(time.time() - t0, 3),
+            "stages": stages, "exit_code": rc, "wall_sec": round(time.perf_counter() - t0, 3),
             "initial_state": spec["state"], "state_checksum": restore.get("checksum"),
             "state_checksum_ok": restore.get("matches_snapshot"),
             "expected": exp, "match": matches(exp, res), "result": res, "metrics": read_metrics(metrics_file),

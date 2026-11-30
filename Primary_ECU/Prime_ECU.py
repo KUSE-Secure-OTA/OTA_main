@@ -149,14 +149,17 @@ class Pipeline:
     def _meta_fail(self, e: MetadataError):
         raise StageFailure("metadata", e.reason, e.detail)
 
-    def _stateful_check(self, repo, metas):
+    def _stateful_check(self, repo, metas, label):
+        """A1 version rule, timed as its own step ("Stateful Check: <label>") so that Table 8 can report
+        the cost of the stateful baseline separately from signature/expiry/consistency verification."""
         if self.store is None:
             return
-        try:
-            for role, meta in metas:
-                self.store.check(repo, role, meta)
-        except MetadataError as e:
-            self._meta_fail(e)
+        with M(f"Stateful Check: {label}"), self.res.timed(f"stateful_check_{label.lower()}"):
+            try:
+                for role, meta in metas:
+                    self.store.check(repo, role, meta)
+            except MetadataError as e:
+                self._meta_fail(e)
 
     # -------------------------------------------------------------- main flow
     def run(self) -> RunResult:
@@ -207,8 +210,8 @@ class Pipeline:
             except MetadataError as e:
                 self.bus.reporter.report("director_meta_verify_failed", {"reason": e.reason, "detail": e.detail})
                 self._meta_fail(e)
-            self._stateful_check("director", [("timestamp", d["timestamp"]), ("snapshot", d["snapshot"]),
-                                              ("targets", d["targets"])])
+        self._stateful_check("director", [("root", v.director_root), ("timestamp", d["timestamp"]),
+                                          ("snapshot", d["snapshot"]), ("targets", d["targets"])], "Director")
         self.bus.reporter.report("director_meta_verify_ok", {})
         self.bus.reporter.request_image_metadata()
 
@@ -221,7 +224,8 @@ class Pipeline:
                 _, i_snap, i_targets = v.verify_image(image_ts, lambda rel: self.inst.fetch(base_url, rel))
             except MetadataError as e:
                 self._meta_fail(e)
-            self._stateful_check("image", [("timestamp", image_ts), ("snapshot", i_snap), ("targets", i_targets)])
+        self._stateful_check("image", [("root", v.image_root), ("timestamp", image_ts), ("snapshot", i_snap),
+                                       ("targets", i_targets)], "Image")
         with M("Cross check metadatas"), res.timed("cross_check"):
             try:
                 v.cross_check(dtargets, i_targets)
@@ -247,7 +251,7 @@ class Pipeline:
                         v.verify_ccm(ccm, i_targets, deleg.get("role") or t["ecu"], name)
                     except MetadataError as e:
                         self._meta_fail(e)
-                    self._stateful_check("image", [(f"delegated:{ccm_rel}", ccm)])
+                self._stateful_check("image", [(f"delegated:{ccm_rel}", ccm)], "CCM")
                 ccms[name] = ccm
                 res.info(ccm_bytes=len(canon.canonical_json_bytes(ccm)), ccm_chunks=len(ccm_chunks(ccm)))
 

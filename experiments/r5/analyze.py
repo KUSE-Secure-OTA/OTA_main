@@ -54,7 +54,9 @@ def stats(xs):
 
 TABLE8_ROWS = [
     ("Metadata verification", ["Director Metadata Verification", "Image Metadata Verification", "Cross check metadatas",
-                               "CCM Download", "Delegated CCM Verification", "Trusted Metadata Commit"]),
+                               "CCM Download", "Delegated CCM Verification"]),
+    ("Stateful metadata check (A1)", ["Stateful Check: Director", "Stateful Check: Image", "Stateful Check: CCM",
+                                      "Trusted Metadata Commit"]),
     ("Image transfer (baseline)", ["Download Images", "Target Verification"]),
     ("Chunk-based verification", ["Download Chunks", "Reassemble chunks", "Final Target Verification"]),
     ("History + protected-content", ["History Comparison", "Protected-Content Check"]),

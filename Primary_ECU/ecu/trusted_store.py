@@ -1,6 +1,6 @@
 """Persistent trusted-metadata state for the *stateful* Uptane baseline (R5 A1).
 
-Per repository (director / image) and role (timestamp, snapshot, targets, and each
+Per repository (director / image) and role (root, timestamp, snapshot, targets, and each
 delegated Targets document) the vehicle stores the last trusted ``version``, the
 SHA-256 of the canonical ``signed`` body and ``expires``.
 
@@ -9,7 +9,10 @@ Rules (applied after signature/expiry/consistency checks succeed):
   new.version == stored.version, different content -> METADATA_SAME_VERSION_MISMATCH
   otherwise accepted; the new state is staged and committed atomically
   (tmp file + fsync + rename) once *all* metadata of the update cycle verified —
-  i.e. at metadata-verification time, not at installation time (Uptane behaviour).
+  i.e. at metadata-verification time, not at installation time (Uptane behaviour; R5 decision:
+  the evaluation covers verification up to, not including, installation).
+Root is the provisioned local root metadata of each repository (no rotation in the prototype);
+its version is stored and checked like the other roles.
 
 Missing or corrupt state file -> fail closed (TRUSTED_STATE_MISSING / TRUSTED_STATE_CORRUPT).
 Provision an empty store once with ``Prime_ECU.py --init-trusted-store``.

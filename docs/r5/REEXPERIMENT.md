@@ -4,6 +4,15 @@
 - 목적: 원고가 주장하는 결과와 리뷰어가 요청한 실험(A1~A4)을 **stateless baseline, stateful baseline, MUCA** 세 구성으로 다시 얻는다.
 - 원칙: 아래 "재실험 필요"로 표시된 수치는 R5 코드에서 새로 측정한 값만 쓴다. 이전 수치와 섞지 않는다(명세 기본 원칙 3). 원시 로그가 남아 있지 않으므로(Q5 답변) 원고의 모든 수치 표·그림은 새 측정으로 대체한다.
 
+## 0. R5 체크리스트 대응 (2026-12-01)
+
+| 항목 | 준비 상태 | 실행 (RPi) | 남은 것 |
+|---|---|---|---|
+| A1 stateful baseline | 구현 완료. Root·Timestamp·Snapshot·Targets(+CCM), 두 repository, 검증 성공 시 저장(사용자 확인) | `run_stateless.sh --runs 10`, `run_stateful.sh --runs 10`, `run_stateful_muca.sh --runs 10` | RPi 측정 |
+| A2 지표 | layer 구성, Table 8 Min·Max·95% CI, CCM 생성·전송, static 6구간(SBOM/vuln/license/secret/config/policy), 설치 별도 | 위 실행 결과 + `image_analysis.py layers` + `release.sh metrics` | RPi 측정 |
+| A3 격리 | 관찰값 기반 격리 설정표, timeout 보정, hardened 프로필 | `dynamic_only.py --report-md/--calibrate`, `run_muca.sh --artifacts benign,runtime_bypass,exec_flow_abuse --profile hardened --runs 10` | RPi에서 실제 이미지로 보정. **원고 당시(k8s spawner) 설정은 코드가 없어 확인 불가** → 새 구현 기준으로 기술 |
+| A4 크기 민감도 | 분석 도구·템플릿·추가 초기 상태 준비 | `image_analysis.py pair`, `a4_size_template.yaml` | 같은 앱의 200/500 MB 이미지 제작 |
+
 ## 1. 왜 다시 재야 하는가 (코드 변경 → 영향받는 원고 항목)
 
 | 변경 | 영향받는 원고 항목 | 이유 |

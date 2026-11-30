@@ -241,8 +241,11 @@ class Installer:
             print(r.stderr)
         pol = out_dir / "policy.json"
         res: Dict[str, Any] = {"out_dir": str(out_dir), "returncode": r.returncode}
+        pol_sub: Dict[str, float] = {}
         if pol.exists():
-            res.update(json.loads(pol.read_text(encoding="utf-8")))
+            pj = json.loads(pol.read_text(encoding="utf-8"))
+            pol_sub = pj.pop("substep_ms", {}) or {}
+            res.update(pj)
         elif r.returncode not in (0, 2):
             res.update(decision="ERROR", reason_codes=["STATIC_TOOL_ERROR"])
         else:
@@ -253,6 +256,11 @@ class Installer:
             for line in tim.read_text().splitlines()[1:]:
                 step, s, e = line.split("\t")
                 sub[step] = (int(e) - int(s)) / 1e6
+            # A2 split: "config" (ENTRYPOINT/CMD/history inspection) out of the policy-evaluation interval;
+            # "policy" is the remaining evaluation (SBOM/license/secret/CVE rules, process start-up).
+            if "config" in pol_sub and "policy" in sub:
+                sub["config"] = pol_sub["config"]
+                sub["policy"] = max(0.0, sub["policy"] - pol_sub["config"])
             res["substep_ms"] = sub
         return res
 
