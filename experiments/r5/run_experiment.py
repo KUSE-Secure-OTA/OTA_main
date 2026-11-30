@@ -57,7 +57,11 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     cfg_text = Path(a.config).read_text()
-    cfg = yaml.safe_load(cfg_text)
+    run_config(yaml.safe_load(cfg_text), cfg_text, a.dry_run)
+
+
+def run_config(cfg: dict, cfg_text: str, dry_run: bool = False) -> Path:
+    """Run every (artifact, mode, run) of a config; returns the JSONL path. cfg_text is hashed and stored."""
     cfg_hash = hashlib.sha256(cfg_text.encode()).hexdigest()[:12]
     # extra artifacts defined in the config (e.g. A4 size variants: state prepared with prepare.py --extra-state)
     for k, v in (cfg.get("artifacts_extra") or {}).items():
@@ -70,6 +74,7 @@ def main():
     raw_dir = RESULTS / "raw" / f"{cfg['name']}_{ts}"
     out = RESULTS / "raw" / f"{cfg['name']}_{ts}.jsonl"
     raw_dir.mkdir(parents=True, exist_ok=True)
+    (raw_dir / "config.yaml").write_text(cfg_text)
     srv = Server()
     env_fp = env_fingerprint()
     extra_env = {k: str(v) for k, v in (cfg.get("env") or {}).items()}
@@ -80,10 +85,10 @@ def main():
     if cfg.get("order", "grouped") == "interleaved":
         plan.sort(key=lambda x: (x[2], x[0], x[1]))
     print(f"[run] {cfg['name']}: {len(plan)} runs -> {out}")
-    if a.dry_run:
+    if dry_run:
         for p in plan:
             print("  ", p)
-        return
+        return out
 
     for n, (art, mode, i) in enumerate(plan, 1):
         spec = MANIFEST["artifacts"][art]
@@ -126,6 +131,7 @@ def main():
         print(f"[run {n}/{len(plan)}] {art:22s} {mode:15s} #{i}: {res.get('final_decision')} "
               f"{res.get('decided_stage')}:{res.get('reason_code')} expected={exp} match={rec['match']} ({rec['wall_sec']} s)")
     print(f"[run] done -> {out}")
+    return out
 
 
 if __name__ == "__main__":

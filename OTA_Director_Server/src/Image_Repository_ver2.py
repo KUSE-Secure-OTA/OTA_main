@@ -119,6 +119,8 @@ class FlaskServer:
                 "active": json.loads((release.IMAGE_REPO / "active.json").read_text()) if (release.IMAGE_REPO / "active.json").exists() else {},
                 "catalog": sorted(release.load_catalog().keys()),
                 "replay": r.name if r else None,
+                "replay_bundles": sorted(x.name for x in settings.replay_dir().iterdir() if x.is_dir())
+                if settings.replay_dir().exists() else [],
                 "meta_versions": _meta_versions(META_DIR),
             })
 

@@ -1,5 +1,7 @@
 # R5 실험 환경 실행 절차 (RUNBOOK)
 
+> RPi에서 단계별로 따라 하는 절차와 구성별 실행 스크립트(`run_stateless.sh`, `run_stateful.sh`, `run_muca.sh`, `run_stateful_muca.sh`, `run_all_modes.sh`, `vehicle_preflight.sh`)는 [RPI_PROCEDURE.md](RPI_PROCEDURE.md)에 있다. 이 문서는 구성 요소별 참고용이다.
+
 서버(Docker 또는 스크립트)와 차량(Raspberry Pi 5, 스크립트)에 **같은 저장소**를 두고 실행한다.
 모든 설정은 `config/muca.env` 한 파일에서 읽는다 (`config/muca.env.example` 참고).
 
