@@ -1,0 +1,10 @@
+# Manuscript Fig. 5 / Table 8 transfer rows: benign v1 -> v2, baseline full download vs MUCA chunk transfer.
+# All-chunk transfer (Table 8 "Chunk-based verification" row = all-chunk transfer).
+name: fig5_transfer_all
+modes: [stateless, stateless+muca]
+artifacts: [benign]
+runs: 10
+transfer: all
+stages: [metadata, transfer]
+container_reset: candidates
+run_timeout_sec: 3600

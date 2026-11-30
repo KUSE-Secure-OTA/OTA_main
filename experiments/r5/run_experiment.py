@@ -22,7 +22,7 @@ from pathlib import Path
 
 import yaml
 
-from harness import MANIFEST, MODES, REPO, Server, ecu_run, env_fingerprint, podman_reset, read_metrics, state
+from harness import MANIFEST, MODES, REPO, Server, ecu_run, env_fingerprint, podman_reset, read_metrics, settings, state
 
 RESULTS = Path(__file__).resolve().parent / "results"
 
@@ -58,6 +58,9 @@ def main():
     cfg_text = Path(a.config).read_text()
     cfg = yaml.safe_load(cfg_text)
     cfg_hash = hashlib.sha256(cfg_text.encode()).hexdigest()[:12]
+    # extra artifacts defined in the config (e.g. A4 size variants: state prepared with prepare.py --extra-state)
+    for k, v in (cfg.get("artifacts_extra") or {}).items():
+        MANIFEST["artifacts"][k] = v
     modes = cfg["modes"] if isinstance(cfg.get("modes"), list) else [cfg["mode"]]
     runs = int(cfg.get("runs", 10))
     stages = cfg.get("stages", ["metadata", "transfer", "static", "dynamic", "install"])
@@ -107,7 +110,7 @@ def main():
         rec = {
             "run_id": run_id, "timestamp": datetime.now(timezone.utc).isoformat(), "config": cfg["name"],
             "config_hash": cfg_hash, "env_fingerprint": env_fp, "host": socket.gethostname(),
-            "device_id": env.get("MUCA_DEVICE_ID", ""), "artifact": art, "mode": mode, "run_index": i,
+            "device_id": settings.env_str("MUCA_DEVICE_ID", socket.gethostname()), "artifact": art, "mode": mode, "run_index": i,
             "isolation_profile": extra_env["MUCA_ISOLATION_PROFILE"], "transfer": extra_env["MUCA_TRANSFER"],
             "stages": stages, "exit_code": rc, "wall_sec": round(time.time() - t0, 3),
             "initial_state": spec["state"], "state_checksum": restore.get("checksum"),

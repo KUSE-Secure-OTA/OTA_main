@@ -303,6 +303,8 @@ def main() -> None:
     p.add_argument("--activate", action="store_true")
     p = sub.add_parser("activate"); p.add_argument("stem"); p.add_argument("--rollback-authorized", action="store_true")
     sub.add_parser("list")
+    p = sub.add_parser("metrics", help="server-side CCM generation metrics of every ingested release (A2-2) as CSV")
+    p.add_argument("--out", default="-")
     p = sub.add_parser("capture"); p.add_argument("name")
     p = sub.add_parser("replay"); p.add_argument("name", nargs="?")
     a = ap.parse_args()
@@ -318,6 +320,19 @@ def main() -> None:
         cat = load_catalog()
         for k, v in sorted(cat.items()):
             print(f"{k}\t{v['target']['length']}\tchunks={v['metrics']['total_chunks']}\tccm={v['metrics']['ccm_bytes']}B")
+    elif a.cmd == "metrics":
+        import csv
+        cat = load_catalog()
+        cols = ["stem", "target_bytes", "total_chunks", "new_chunks", "new_chunk_bytes", "ccm_bytes", "avg_chunk",
+                "extract_normalize_sec", "canonical_tar_sec", "chunk_and_hash_sec", "ccm_serialize_sec",
+                "ccm_sign_sec", "total_sec", "ingested_at"]
+        f = sys.stdout if a.out == "-" else open(a.out, "w", newline="")
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for k, v in sorted(cat.items()):
+            w.writerow(dict(v["metrics"], stem=k, target_bytes=v["target"]["length"], ingested_at=v.get("ingested_at")))
+        if f is not sys.stdout:
+            f.close()
     elif a.cmd == "capture":
         capture(a.name)
     elif a.cmd == "replay":

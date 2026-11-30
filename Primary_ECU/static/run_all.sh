@@ -29,6 +29,14 @@ fi
 
 mkdir -p "$OUT"
 
+# Offline Trivy by default (manuscript V-B5 "without introducing additional online dependencies
+# into the update transaction"; R5 decision Q4): the vulnerability/Java DBs are provisioned beforehand
+# (scripts/vehicle_setup.sh --trivy-db) and never refreshed during verification.
+# Set TRIVY_EXTRA_ARGS explicitly (even to "") in config/muca.env to override.
+: "${TRIVY_EXTRA_ARGS=--skip-db-update --skip-java-db-update --offline-scan}"
+export TRIVY_EXTRA_ARGS
+echo "[STATIC] trivy args: ${TRIVY_EXTRA_ARGS:-<none>} cache=${TRIVY_CACHE_DIR:-default}" >&2
+
 # Sub-step timing (R5 A2): wall-clock ns around each existing call; the calls themselves are unchanged.
 TIMINGS="$OUT/timings.tsv"
 printf 'step\tstart_ns\tend_ns\n' > "$TIMINGS"

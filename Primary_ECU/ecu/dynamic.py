@@ -12,7 +12,7 @@ Backends
           (github.com/vinggyu/dynamic_testing) and parses its report.txt.
 
 Reason codes: RUNTIME_OUTCOME_MISMATCH, RUNTIME_PROBE_MISSING, RUNTIME_UNEXPECTED_PROC,
-RUNTIME_RESTRICTED_WRITE, RUNTIME_TIMEOUT, RUNTIME_ERROR.
+RUNTIME_RESTRICTED_WRITE, RUNTIME_NOT_OBSERVABLE, RUNTIME_TIMEOUT, RUNTIME_ERROR.
 """
 from __future__ import annotations
 
@@ -74,6 +74,14 @@ class PodmanDynamicVerifier:
         return args
 
     def run(self, archive: str, image_name: str, report_path: Path) -> Dict[str, Any]:
+        """One bounded runtime verification in a single ephemeral container execution.
+
+        Timings (Fig. 7): image_loading_ms, container_startup_ms (until the policy ``ready``
+        condition holds), runtime_verification_ms (probes + process snapshots + write check);
+        inside runtime verification: scenario_ms (probes, A3-3 timeout basis) and
+        observation_ms. teardown_ms is reported separately (residual overhead).
+        """
+        pol = self.policy
         deadline = time.monotonic() + self.timeout
         timings: Dict[str, float] = {}
         findings: List[Dict[str, Any]] = []
@@ -82,6 +90,7 @@ class PodmanDynamicVerifier:
         loaded_ref = None
         started = False
         lines: List[str] = []
+        extra: Dict[str, Any] = {}
         result: Dict[str, Any] = {"decision": "ERROR", "reason": "RUNTIME_ERROR"}
         try:
             # (i) image loading
@@ -90,59 +99,79 @@ class PodmanDynamicVerifier:
             _run(["podman", "tag", loaded_ref, test_ref], 60, check=True)
             timings["image_loading_ms"] = (time.perf_counter() - t0) * 1000
 
-            # (ii) container startup
+            # (ii) container startup: created -> running -> optional readiness condition
             t0 = time.perf_counter()
             r = _run(["podman", "run", "-d", "--name", name] + self._base_args() + [test_ref], self._left(deadline))
             if r.returncode != 0:
                 raise RuntimeError(f"podman run failed: {r.stderr.strip()}")
             started = True
-            limit = min(self.policy.get("startup_timeout_sec", 600), self._left(deadline))
-            t_lim = time.monotonic() + limit
-            state = ""
-            while time.monotonic() < t_lim:
-                state = _run(["podman", "inspect", "-f", "{{.State.Status}}", name], 30).stdout.strip()
-                if state in ("running", "exited", "stopped"):
-                    break
-                time.sleep(0.2)
+            limit = min(float(pol.get("startup_timeout_sec", 600)), self._left(deadline))
+            ready = self._wait_ready(name, pol.get("ready") or {}, time.monotonic() + limit)
             timings["container_startup_ms"] = (time.perf_counter() - t0) * 1000
-            lines.append(f"[INFO] container state after startup: {state}")
+            lines.append(f"[INFO] container startup: {ready}")
+            if ready["state"] == "timeout":
+                raise DynamicTimeout(f"readiness condition not met within {limit:.0f} s")
 
-            # (iii) runtime verification
+            # (iii) runtime verification (single container execution, manuscript V-C3)
             t0 = time.perf_counter()
-            procs = set()
-            observe_until = time.monotonic() + float(self.policy.get("observe_sec", 20))
-            while time.monotonic() < min(observe_until, deadline):
-                if self._running(name):
-                    procs |= self._snapshot_processes(name)
-                time.sleep(float(self.policy.get("snapshot_interval_sec", 2)))
-            if self._running(name):
+            procs: set = set()
+            observable = self._running(name)
+            if observable:
                 procs |= self._snapshot_processes(name)
 
-            allowed = set(self.policy.get("allowed_processes") or [])
+            ts = time.perf_counter()
+            probe_runs = []
+            for probe in pol.get("probes") or []:
+                code, out, how = self._probe(name, test_ref, probe["command"], deadline,
+                                             float(pol.get("probe_timeout_sec", 120)))
+                probe_runs.append({"name": probe["name"], "exit": code, "via": how})
+                exp = probe.get("expect_exit", 0)
+                if code == 124 and how == "timeout":
+                    raise DynamicTimeout(f"probe {probe['name']} exceeded probe_timeout_sec")
+                if code in (126, 127) or "executable file not found" in out or "no such file" in out.lower():
+                    findings.append({"reason": "RUNTIME_PROBE_MISSING", "detail": probe["name"]})
+                    lines.append(f"[FAIL] verification probe {probe['name']}: probe not invocable ({out.strip()[:200]})")
+                elif code != exp:
+                    findings.append({"reason": "RUNTIME_OUTCOME_MISMATCH",
+                                     "detail": {"probe": probe["name"], "exit": code, "expected": exp}})
+                    lines.append(f"[FAIL] verification probe {probe['name']}: exit {code}, expected {exp}")
+                else:
+                    lines.append(f"[PASS] verification probe {probe['name']}: exit {code}")
+            timings["scenario_ms"] = (time.perf_counter() - ts) * 1000
+            extra["probes"] = probe_runs
+
+            to = time.perf_counter()
+            observe_until = time.monotonic() + float(pol.get("observe_sec", 0))
+            while True:
+                if self._running(name):
+                    observable = True
+                    procs |= self._snapshot_processes(name)
+                if time.monotonic() >= min(observe_until, deadline):
+                    break
+                time.sleep(float(pol.get("snapshot_interval_sec", 1)))
+            timings["observation_ms"] = (time.perf_counter() - to) * 1000
+
+            if not observable:
+                st = _run(["podman", "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name], 30).stdout.strip()
+                extra["container_state"] = st
+                lines.append(f"[{'FAIL' if pol.get('require_running', True) else 'WARN'}] container not running "
+                             f"during verification ({st}); process snapshot not observable")
+                if pol.get("require_running", True):
+                    findings.append({"reason": "RUNTIME_NOT_OBSERVABLE", "detail": st})
+
+            allowed = set(pol.get("allowed_processes") or [])
             unexpected = sorted(p for p in procs if p and p not in allowed)
+            extra["processes"] = sorted(procs)
             if unexpected:
                 findings.append({"reason": "RUNTIME_UNEXPECTED_PROC", "detail": unexpected})
                 lines.append(f"[FAIL] unexpected process(es): {', '.join(unexpected)}")
             else:
                 lines.append(f"[PASS] process snapshot: {sorted(procs)}")
 
-            for probe in self.policy.get("probes") or []:
-                code, out = self._probe(name, test_ref, probe["command"], deadline)
-                ok = code == probe.get("expect_exit", 0)
-                if code == 127 or code == 126 or "executable file not found" in out or "no such file" in out.lower():
-                    findings.append({"reason": "RUNTIME_PROBE_MISSING", "detail": probe["name"]})
-                    lines.append(f"[FAIL] verification probe {probe['name']}: probe not invocable ({out.strip()[:200]})")
-                elif not ok:
-                    findings.append({"reason": "RUNTIME_OUTCOME_MISMATCH",
-                                     "detail": {"probe": probe["name"], "exit": code, "expected": probe.get("expect_exit", 0)}})
-                    lines.append(f"[FAIL] verification probe {probe['name']}: exit {code}, expected {probe.get('expect_exit', 0)}")
-                else:
-                    lines.append(f"[PASS] verification probe {probe['name']}: exit {code}")
-
             logs = _run(["podman", "logs", name], 60)
             log_txt = (logs.stdout or "") + (logs.stderr or "")
-            hits = [p for p in self.policy.get("write_error_patterns", []) if p in log_txt]
-            restricted = tuple(self.policy.get("restricted_paths") or [])
+            hits = [p for p in pol.get("write_error_patterns", []) if p in log_txt]
+            restricted = tuple(pol.get("restricted_paths") or [])
             diff = _run(["podman", "diff", name], 60).stdout.splitlines()
             changed = [l.split(None, 1)[1] for l in diff if len(l.split(None, 1)) == 2]
             bad = [p for p in changed if p.startswith(restricted)]
@@ -152,6 +181,9 @@ class PodmanDynamicVerifier:
             else:
                 lines.append("[PASS] sensitive write: none observed")
             timings["runtime_verification_ms"] = (time.perf_counter() - t0) * 1000
+
+            # effective isolation settings of this very container (A3-1), outside the timed sections
+            extra["isolation_effective"] = self.inspect_isolation(name)
 
             if findings:
                 result = {"decision": "FAIL", "reason": findings[0]["reason"]}
@@ -167,17 +199,57 @@ class PodmanDynamicVerifier:
         finally:
             t0 = time.perf_counter()
             if started:
-                _run(["podman", "rm", "-f", "-t", "0", name], 120)
+                _run(["podman", "rm", "-f", "-v", "-t", "0", name], 120)
             for ref in {test_ref, loaded_ref} - {None}:
                 _run(["podman", "rmi", "-f", ref], 120)
-            residue = _run(["podman", "ps", "-a", "--filter", f"name={name}", "--format", "{{.Names}}"], 60).stdout.strip()
             timings["teardown_ms"] = (time.perf_counter() - t0) * 1000
-            lines.append(f"[INFO] residue containers: {residue or 'none'}")
+            extra["residue"] = {
+                "containers": _run(["podman", "ps", "-a", "--filter", f"name={name}", "--format", "{{.Names}}"], 60).stdout.split(),
+                "images": _run(["podman", "images", "-q", "--filter", f"reference={test_ref}"], 60).stdout.split(),
+            }
+            lines.append(f"[INFO] residue: {extra['residue']}")
             report_path.parent.mkdir(parents=True, exist_ok=True)
             report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         result.update({"findings": findings, "timings": timings, "profile": self.profile,
-                       "run_args": self._base_args(), "report": str(report_path)})
+                       "run_args": self._base_args(), "report": str(report_path)}, **extra)
         return result
+
+    def _wait_ready(self, name: str, ready: Dict[str, Any], until: float) -> Dict[str, Any]:
+        """running state, then (optional) a process name and/or a log pattern from the policy."""
+        want_proc, want_log = ready.get("process"), ready.get("log_pattern")
+        state = ""
+        while time.monotonic() < until:
+            state = _run(["podman", "inspect", "-f", "{{.State.Status}}", name], 30).stdout.strip()
+            if state in ("exited", "stopped"):
+                return {"state": state, "ready": False}
+            if state == "running":
+                ok = True
+                if want_proc:
+                    ok &= want_proc in self._snapshot_processes(name)
+                if want_log and ok:
+                    lg = _run(["podman", "logs", name], 30)
+                    ok &= want_log in (lg.stdout or "") + (lg.stderr or "")
+                if ok:
+                    return {"state": "running", "ready": True, "process": want_proc, "log_pattern": want_log}
+            time.sleep(0.2)
+        return {"state": "timeout", "ready": False, "last": state}
+
+    @staticmethod
+    def inspect_isolation(name: str) -> Dict[str, Any]:
+        r = _run(["podman", "inspect", "--format", "json", name], 60)
+        try:
+            d = json.loads(r.stdout)[0]
+        except Exception:  # noqa: BLE001
+            return {"error": (r.stderr or "").strip()[:300]}
+        hc, cfg = d.get("HostConfig") or {}, d.get("Config") or {}
+        keys = ["NetworkMode", "ReadonlyRootfs", "CapAdd", "CapDrop", "SecurityOpt", "Memory", "MemorySwap",
+                "PidsLimit", "NanoCpus", "CpuQuota", "AutoRemove", "UsernsMode", "IpcMode", "PidMode",
+                "Privileged", "Tmpfs", "CgroupnsMode", "CgroupParent"]
+        out = {k: hc.get(k) for k in keys}
+        out.update(User=cfg.get("User"), EffectiveCaps=d.get("EffectiveCaps"), OCIRuntime=d.get("OCIRuntime"),
+                   AppArmorProfile=d.get("AppArmorProfile"), MountLabel=d.get("MountLabel"),
+                   Mounts=[{"dst": m.get("Destination"), "type": m.get("Type"), "rw": m.get("RW")} for m in d.get("Mounts") or []])
+        return out
 
     @staticmethod
     def _running(name: str) -> bool:
@@ -194,13 +266,21 @@ class PodmanDynamicVerifier:
             procs |= {l.strip() for l in ex.stdout.splitlines() if l.strip()}
         return procs
 
-    def _probe(self, name: str, ref: str, cmd: List[str], deadline: float):
-        if self._running(name):
-            r = _run(["podman", "exec", name] + cmd, self._left(deadline))
-        else:
-            r = _run(["podman", "run", "--rm"] + self._base_args() + ["--entrypoint", cmd[0], ref] + cmd[1:],
-                     self._left(deadline))
-        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    def _probe(self, name: str, ref: str, cmd: List[str], deadline: float, probe_timeout: float):
+        """Run a verification probe inside the running container (``podman exec``).
+        If the container already exited, a second ephemeral run with the same profile is used and
+        recorded as via=separate_run (no longer a single container execution)."""
+        t = min(probe_timeout, self._left(deadline))
+        try:
+            if self._running(name):
+                r = _run(["podman", "exec", name] + cmd, t)
+                via = "exec"
+            else:
+                r = _run(["podman", "run", "--rm"] + self._base_args() + ["--entrypoint", cmd[0], ref] + cmd[1:], t)
+                via = "separate_run"
+        except DynamicTimeout:
+            return 124, "", "timeout"
+        return r.returncode, (r.stdout or "") + (r.stderr or ""), via
 
 
 def run_spawner(archive: str, image_name: str, host_io_dir: str, spawner_host: str, spawner_port: int,

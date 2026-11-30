@@ -1,0 +1,17 @@
+# Spec A4 (optional): image-size sensitivity. TEMPLATE - fill in the stems of the size variants.
+# 1) build v1/v2 pairs of the same Head Unit app at ~200/500/860 MB (real libraries/assets, not random padding)
+#    with distinct versions, e.g. ivi_5.0.0 -> ivi_5.1.0 (200 MB), ivi_6.0.0 -> ivi_6.1.0 (500 MB)
+# 2) server: scripts/release.sh ingest <each tar>;  offline counts: experiments/r5/image_analysis.py pair ...
+# 3) vehicle: .venv/bin/python experiments/r5/prepare.py --only-extra --extra-state S_s200_v1:ivi_5.0.0 --extra-state S_s500_v1:ivi_6.0.0
+# 4) run this file twice (transfer: dedup and transfer: all). Runs can be reduced to 5 (state it in the manuscript).
+name: a4_size_dedup
+modes: [stateless, stateless+muca]
+artifacts: [size200, size500, benign]
+artifacts_extra:
+  size200: {state: S_s200_v1, activate: ivi_5.1.0, expected: {muca: PASS, stateless: PASS, stateful: PASS}}
+  size500: {state: S_s500_v1, activate: ivi_6.1.0, expected: {muca: PASS, stateless: PASS, stateful: PASS}}
+runs: 5
+transfer: dedup
+stages: [metadata, transfer, static, dynamic]
+container_reset: candidates
+run_timeout_sec: 3600

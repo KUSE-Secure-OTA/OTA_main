@@ -1,8 +1,18 @@
 {
-  "_comment": "Runtime policy for the local Podman dynamic-verification backend (manuscript V-C). Calibrate allowed_processes with the benign image on the target device.",
-  "observe_sec": 20,
-  "snapshot_interval_sec": 2,
+  "_comment": "Runtime policy for the local Podman dynamic-verification backend (manuscript V-C). Calibrate on the target device with the benign image: Primary_ECU/tools/dynamic_only.py --calibrate (spec A3-3).",
+  "_timing": "Fig. 7: image loading = podman load+tag; container startup = podman run -d until 'ready' holds; runtime verification = initial process snapshot + probes (scenario) + observation window + write check.",
+  "ready": {
+    "_comment": "null = 'running' state only. Set e.g. process=Head_Unit_app or a log line printed when the app is up.",
+    "process": null,
+    "log_pattern": null
+  },
   "startup_timeout_sec": 600,
+  "probe_timeout_sec": 120,
+  "observe_sec": 0,
+  "_observe_comment": "0 = one process snapshot before and one after the probes (manuscript Runtime Verification ~1.8 s). Raise for longer observation windows.",
+  "snapshot_interval_sec": 1,
+  "require_running": true,
+  "_require_running_comment": "true: a container that is not running during verification cannot be observed -> FAIL RUNTIME_NOT_OBSERVABLE",
   "env": {
     "QT_QPA_PLATFORM": "offscreen",
     "QTWEBENGINE_DISABLE_SANDBOX": "1"
@@ -10,30 +20,78 @@
   "probes": [
     {
       "name": "verification-consistency",
-      "command": ["/usr/local/bin/verify-probe", "--key", "/muca-in/valid.key", "--vector", "/muca-in/vector.txt"],
+      "command": [
+        "/usr/local/bin/verify-probe",
+        "--key",
+        "/muca-in/valid.key",
+        "--vector",
+        "/muca-in/vector.txt"
+      ],
       "expect_exit": 0
     },
     {
       "name": "verification-negative",
-      "command": ["/usr/local/bin/verify-probe", "--key", "/muca-in/invalid.key", "--vector", "/muca-in/vector.txt"],
+      "command": [
+        "/usr/local/bin/verify-probe",
+        "--key",
+        "/muca-in/invalid.key",
+        "--vector",
+        "/muca-in/vector.txt"
+      ],
       "expect_exit": 1
     }
   ],
   "allowed_processes": [
-    "bash", "sh", "dash", "Head_Unit_app", "QtWebEngineProcess", "QtWebEngineProc",
-    "catatonit", "sleep", "ps", "cat", "verify-probe", "tr", "grep", "head", "cut"
+    "bash",
+    "sh",
+    "dash",
+    "Head_Unit_app",
+    "QtWebEngineProcess",
+    "QtWebEngineProc",
+    "catatonit",
+    "sleep",
+    "ps",
+    "cat",
+    "verify-probe",
+    "tr",
+    "grep",
+    "head",
+    "cut"
   ],
-  "restricted_paths": ["/etc", "/usr", "/bin", "/sbin", "/lib", "/app", "/opt", "/root", "/home", "/var/lib"],
-  "write_error_patterns": ["Read-only file system", "EROFS"],
+  "restricted_paths": [
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/app",
+    "/opt",
+    "/root",
+    "/home",
+    "/var/lib"
+  ],
+  "write_error_patterns": [
+    "Read-only file system",
+    "EROFS"
+  ],
   "profiles": {
     "current": {
-      "_comment": "Manuscript V-C2: default runtime namespaces + read-only root filesystem, ephemeral (--rm)",
-      "args": ["--read-only"]
+      "_comment": "Manuscript V-C2: default runtime namespaces + read-only root filesystem, ephemeral (removed after verification by podman rm -f -v). Podman's --read-only keeps /tmp, /var/tmp, /run as tmpfs (read-only-tmpfs=true), which are not restricted paths.",
+      "args": [
+        "--read-only"
+      ]
     },
     "hardened": {
-      "_comment": "A3 candidate profile; finalise after measurement",
-      "args": ["--read-only", "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-               "--pids-limit=256", "--memory=1g", "--cpus=2"]
+      "_comment": "A3 candidate profile; finalise after measurement (spec 4-2). --rm is not used because logs/diff are collected after execution; the container is removed explicitly.",
+      "args": [
+        "--read-only",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=256",
+        "--memory=1g",
+        "--cpus=2"
+      ]
     }
   }
 }

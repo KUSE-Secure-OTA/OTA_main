@@ -227,9 +227,16 @@ class Pipeline:
                 name = t["images"]["image_name"]
                 deleg = t.get("delegations") or {}
                 ccm_rel = deleg.get("ccm") or f"targets/{t['ecu']}/{t['ecu']}_image/{name}.json"
-                with M("Delegated CCM Verification"), res.timed("ccm_verification"):
+                with M("CCM Download"), res.timed("ccm_download"):
                     try:
                         ccm = self.inst.download_ccm(base_url, ccm_rel, name)
+                    except TransferError as e:
+                        raise StageFailure("metadata", e.reason, e.detail)
+                    except Exception as e:  # noqa: BLE001
+                        raise StageFailure("metadata", "CCM_DOWNLOAD_FAILED", f"{type(e).__name__}: {e}")
+                res.info(ccm_wire_bytes=self.inst.last_ccm_bytes)
+                with M("Delegated CCM Verification"), res.timed("ccm_verification"):
+                    try:
                         v.verify_ccm(ccm, i_targets, deleg.get("role") or t["ecu"], name)
                     except MetadataError as e:
                         self._meta_fail(e)
@@ -340,10 +347,12 @@ class Pipeline:
                         dyn = PodmanDynamicVerifier(cfg.isolation_profile, timeout_sec=settings.env_float("MUCA_DYNAMIC_TIMEOUT_SEC", 2400)).run(
                             dyn_in, name, inst.dl / "dynamic" / res.data["run_id"] / "report.txt")
                 labels = {"image_loading_ms": "Dynamic: Image Loading", "container_startup_ms": "Dynamic: Container Startup",
-                          "runtime_verification_ms": "Dynamic: Runtime Verification", "teardown_ms": "Dynamic: Teardown"}
+                          "runtime_verification_ms": "Dynamic: Runtime Verification", "teardown_ms": "Dynamic: Teardown",
+                          "scenario_ms": "Dynamic: Scenario (probes)", "observation_ms": "Dynamic: Observation"}
                 for k, ms in (dyn.get("timings") or {}).items():
                     record(labels.get(k, f"Dynamic: {k}"), ms, SYSTEM, TC)
-                res.info(dynamic={k: dyn.get(k) for k in ("decision", "reason", "findings", "timings", "profile", "run_args", "report")})
+                res.info(dynamic={k: dyn.get(k) for k in ("decision", "reason", "findings", "timings", "profile", "run_args", "report",
+                                                          "probes", "processes", "container_state", "isolation_effective", "residue")})
                 if dyn["decision"] != "PASS":
                     raise StageFailure("dynamic", dyn.get("reason") or "RUNTIME_POLICY", dyn.get("findings"), decision=dyn["decision"])
                 res.stage("dynamic", "PASS")

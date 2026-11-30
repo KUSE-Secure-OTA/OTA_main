@@ -1,0 +1,10 @@
+# Manuscript Fig. 6: static-verification latency of the benign image and the five static-policy artifacts.
+# Stops after the static stage (no dynamic / install). Static sub-steps: analyze.py -> static_substeps.csv.
+name: fig6_static
+modes: [stateless+muca]
+artifacts: [benign, forbidden_component, secret_leak, malicious_entrypoint, license_violation, vuln_package]
+runs: 10
+transfer: dedup
+stages: [metadata, transfer, static]
+container_reset: candidates
+run_timeout_sec: 3600

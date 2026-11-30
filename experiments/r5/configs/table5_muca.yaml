@@ -1,0 +1,12 @@
+# Manuscript Table 5 / VI-B: decisions of the 12 artifacts under MUCA (stateless baseline + MUCA), full pipeline.
+name: table5_muca
+modes: [stateless+muca]
+artifacts: [benign, nonreg_control, sc_complete_reuse, dns_replay, regression_candidate,
+            forbidden_component, secret_leak, malicious_entrypoint, license_violation,
+            vuln_package, runtime_bypass, exec_flow_abuse]
+runs: 10
+transfer: dedup
+isolation_profile: current
+stages: [metadata, transfer, static, dynamic, install]
+container_reset: candidates
+run_timeout_sec: 3600

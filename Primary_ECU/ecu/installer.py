@@ -49,6 +49,7 @@ class Installer:
         self.chunk_dir.mkdir(parents=True, exist_ok=True)
         self.verify = https_verify
         self.workers = max(1, int(workers))
+        self.last_ccm_bytes: Optional[int] = None
         self.session = self._make_session()
 
     def _make_session(self) -> requests.Session:
@@ -68,6 +69,7 @@ class Installer:
 
     def download_ccm(self, base_url: str, ccm_rel: str, image_name: str) -> Dict[str, Any]:
         raw = self.fetch(base_url, f"meta/{ccm_rel}")
+        self.last_ccm_bytes = len(raw)
         (self.dl / f"{image_name}.json").write_bytes(raw)
         return json.loads(raw)
 

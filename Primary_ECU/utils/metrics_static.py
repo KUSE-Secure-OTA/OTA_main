@@ -157,11 +157,11 @@ class _SamplerTree:
 
 
 class _SysSampler:
-    """(R5, opt-in with MUCA_METRICS_SYSTEM=1) system-wide CPU% and used memory,
+    """(R5, on by default; MUCA_METRICS_SYSTEM=0 disables) system-wide CPU% and used memory,
     sampled in the same interval as the process sampler."""
 
     def __init__(self, interval_sec: float):
-        self.enabled = os.environ.get("MUCA_METRICS_SYSTEM", "0") == "1"
+        self.enabled = os.environ.get("MUCA_METRICS_SYSTEM", "1") == "1"
         self.interval_sec = max(interval_sec, 0.05)
         self._stop = threading.Event()
         self.cpu, self.mem = [], []
@@ -176,7 +176,8 @@ class _SysSampler:
 
     def _run(self):
         while not self._stop.is_set():
-            time.sleep(self.interval_sec)
+            if self._stop.wait(self.interval_sec):
+                break
             self.cpu.append(psutil.cpu_percent(interval=None))
             self.mem.append(psutil.virtual_memory().used / (1024 * 1024))
 
@@ -233,9 +234,10 @@ def measure_static(
         err = f"{type(e).__name__}: {e}"
         raise
     finally:
+        # R5: stop the clock before joining the sampler threads (their sleep must not inflate elapsed_ms)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         sampler.stop()
         sys_sampler.stop()
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         st = sampler.stats()
 
         row = {

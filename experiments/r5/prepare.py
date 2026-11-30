@@ -44,6 +44,10 @@ def metadata_only(mode: str, tag: str) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-replay", action="store_true")
+    ap.add_argument("--extra-state", action="append", default=[], metavar="NAME:STEM",
+                    help="additional initial state: factory S_v0 + STEM installed (e.g. A4 size variants "
+                         "S_s200_v1:ivi_5.0.0). Can be repeated; run after the main states exist.")
+    ap.add_argument("--only-extra", action="store_true", help="only build the --extra-state snapshots")
     ap.add_argument("--fresh", action="store_true",
                     help="(re)create S_v0 from the factory state: empty histories/chunk storage, vvm.factory.json")
     a = ap.parse_args()
@@ -56,6 +60,11 @@ def main():
     srv.replay(None)
 
     states_dir = settings.env_path("MUCA_STATES_DIR", settings.REPO_ROOT / "experiments" / "r5" / "states")
+    if a.only_extra:
+        for spec in a.extra_state:
+            extra_state(srv, spec)
+        return
+
     if a.fresh or not (states_dir / "S_v0").exists():
         ecu = settings.REPO_ROOT / "Primary_ECU"
         factory = ecu / "vvm.factory.json"
@@ -93,7 +102,20 @@ def main():
     state("init-trust")
     metadata_only("stateful", "S_v2-trust")
     print("[prepare]", state("snapshot", "S_v2", "--hardlink"))
-    print("[prepare] done: states S_v0, S_v1, S_v2" + ("" if a.skip_replay else " and replay bundle b_v1"))
+    for spec in a.extra_state:
+        extra_state(srv, spec)
+    print("[prepare] done: states S_v0, S_v1, S_v2" + ("" if a.skip_replay else " and replay bundle b_v1")
+          + "".join(f", {x.split(':')[0]}" for x in a.extra_state))
+
+
+def extra_state(srv, spec: str) -> None:
+    name, stem = spec.split(":", 1)
+    print("[prepare]", state("restore", "S_v0"))
+    srv.activate(stem)
+    print("[prepare]", state("provision", "--image", stem))
+    state("init-trust")
+    metadata_only("stateful", f"{name}-trust")
+    print("[prepare]", state("snapshot", name, "--hardlink"))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,14 @@ source "$REPO/scripts/common.sh"
 for t in podman trivy; do
   command -v "$t" >/dev/null && echo "[setup] $t: $($t --version 2>/dev/null | head -1)" || echo "[setup] WARNING: $t not installed"
 done
-[ "${1:-}" = "--trivy-db" ] && trivy image --download-db-only && echo "[setup] trivy DB downloaded"
+if [ "${1:-}" = "--trivy-db" ]; then
+  # Verification itself runs Trivy offline (static/run_all.sh); the DBs are provisioned here only.
+  trivy image --download-db-only
+  trivy image --download-java-db-only
+  mkdir -p "$REPO/logs"
+  trivy version --format json > "$REPO/logs/trivy_db_$(date +%Y%m%d_%H%M%S).json" 2>/dev/null || trivy --version
+  echo "[setup] trivy DBs downloaded (vuln + java); metadata in logs/trivy_db_*.json"
+fi
 mkdir -p "$REPO/Primary_ECU/state"
 for f in root.json meta/root.json vvm.json ed25519_private_key.pem utils/certs/mqtt_ca.crt utils/certs/mqtt_client.crt utils/certs/mqtt_client.key; do
   [ -f "$REPO/Primary_ECU/$f" ] || echo "[setup] WARNING: Primary_ECU/$f missing (copy the vehicle bundle from the server, see docs/r5/RUNBOOK.md)"

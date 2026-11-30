@@ -1,0 +1,13 @@
+# Spec A3-4 / Fig. 7: the five artifacts that reach the dynamic stage, isolation profile 'current'.
+# Full pre-installation pipeline; dynamic sub-steps -> analyze.py dynamic_substeps.csv,
+# effective isolation settings -> result.info.dynamic.isolation_effective in every JSONL line.
+# (Dynamic stage only, faster: Primary_ECU/tools/dynamic_only.py --profile current)
+name: a3_dynamic_current
+modes: [stateless+muca]
+artifacts: [benign, nonreg_control, vuln_package, runtime_bypass, exec_flow_abuse]
+runs: 10
+transfer: dedup
+isolation_profile: current
+stages: [metadata, transfer, static, dynamic]
+container_reset: candidates
+run_timeout_sec: 3600
