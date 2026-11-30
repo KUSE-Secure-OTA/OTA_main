@@ -24,7 +24,25 @@
 | IV-A/V-A2 protected-content | 없음 | revoked 레이어가 있으면 이후 레이어(overwrite, whiteout, opaque)를 적용해 보호 경로의 유효 공급 레이어 판정 | `history.py`, `muca_common/oci.py` |
 | V-A2 거부 시 이력 불변, 설치 후 커밋 | 이력 갱신 안 함 / 설치 전 갱신 | 설치 성공 후에만 청크 이력·승인 레이어·VVM(재서명) 커밋 | `Prime_ECU.py`, `ecu/vvm.py` |
 | VI-A baseline | `uptane_Prime_ECU.py`의 `on_message = pass` | 같은 클라이언트에서 MUCA 단계만 끈 모드 | `uptane_Prime_ECU.py` |
+| V-B5 오프라인 정책 기반 | Trivy가 검증 중 DB 갱신 가능 | `--skip-db-update --skip-java-db-update --offline-scan` 기본 (Q4 답변). DB는 `vehicle_setup.sh --trivy-db`로 미리 받음 | `Primary_ECU/static/run_all.sh` |
 | V-C dynamic | 외부 k8s spawner만 | 로컬 Podman backend(읽기 전용 rootfs, 검증 probe, `podman top`·`/proc`, 쓰기 감지, Fig. 7 하위 구간) + 기존 spawner 선택 가능 | `ecu/dynamic.py`, `Primary_ECU/dynamic/policy.json` |
+
+### 1-1. 2차 보강 (재실험 준비)
+
+| 항목 | 내용 | 위치 |
+|---|---|---|
+| Dynamic 단일 실행 | probe를 실행 중인 같은 컨테이너에서 `podman exec`로 수행(원고 V-C3 "single container execution"). 컨테이너가 이미 끝났으면 별도 실행으로 대신하고 `via=separate_run`으로 기록 | `ecu/dynamic.py` |
+| Dynamic 구간 | container startup = `podman run -d` → 정책 `ready` 조건 충족까지. runtime verification = 시작 스냅샷 + probe(`scenario_ms`) + 관찰 창(`observation_ms`, 기본 0 = 전후 스냅샷) + 쓰기 검사. teardown 별도 | `ecu/dynamic.py`, `dynamic/policy.json` |
+| Dynamic 판정 추가 | probe timeout → `RUNTIME_TIMEOUT`, 실행 중이 아니어서 관찰 불가 → `RUNTIME_NOT_OBSERVABLE`(정책 `require_running`) | 〃 |
+| 격리 설정 기록 (A3-1) | 매 실행 `podman inspect` 결과(NetworkMode, ReadonlyRootfs, Cap*, SecurityOpt, PidsLimit, Memory, NanoCpus, userns 등)와 잔여물을 결과 JSON에 저장 | 〃 |
+| timeout 근거 (A3-3) | `dynamic_only.py --calibrate` (2 × 관찰 최대값), `--report-md` (격리 설정표) | `Primary_ECU/tools/dynamic_only.py` |
+| CCM 전송 (A2-2) | `CCM Download`(시간, 바이트)와 `Delegated CCM Verification` 분리 기록. 서버 생성 지표는 `release.sh metrics` | `Prime_ECU.py`, `release.py` |
+| 이미지 구성·크기 민감도 (A2-1, A4) | `image_analysis.py layers` / `pair` (서버와 같은 정규화·FastCDC 코드) | `experiments/r5/image_analysis.py` |
+| 분석 | Table 8 행 집계(구간 합, 시간 가중 CPU·RSS, Min/Max/95% CI), 모드별 결정 비교표, static·dynamic 하위 단계, 전송·크기 표 | `experiments/r5/analyze.py` |
+| 계측 | 시스템 전체 CPU·메모리 열 기본 기록(`MUCA_METRICS_SYSTEM=1`). 경과 시간을 샘플러 정지 전에 측정(이전에는 스레드 종료 대기 최대 10 ms / static 200 ms 포함) | `utils/metrics*.py` |
+| 실험 설정 | `table5_muca`, `fig5_transfer(_all)`, `fig6_static`, `a3_dynamic_current/hardened`, `a4_size_template`, `prepare.py --extra-state`, `artifacts_extra`, 장비 ID 기록 | `experiments/r5/` |
+
+재실험 대상과 순서는 `REEXPERIMENT.md`에 정리했다.
 
 ## 2. 서버 쪽 변경
 
@@ -43,7 +61,7 @@
 - `deploy/`: Docker compose(Mosquitto + 서버), Mosquitto mTLS 설정
 - `artifacts/`: 12개 artifact 빌드 스크립트, 레이어 조합 도구, `manifest.json`(기대 결정)
 - `experiments/r5/`: `prepare.py`(초기 상태·replay 번들), `run_experiment.py`(JSONL), `analyze.py`(CSV·LaTeX, 95% CI)
-- `tests/`: 단위 테스트 15개
+- `tests/`: 단위 테스트 21개 (dynamic 판정은 podman stub으로 검사)
 
 ## 4. 다시 측정해야 하는 것 / 수치에 영향
 
@@ -52,13 +70,13 @@
 | Chunk-based verification | 청크별 해시 계산, 최종 target 정규 tar 생성·해시 추가 (`Final Target Verification` 별도 기록) |
 | Stateless baseline | target 해시 검사 추가 (`Target Verification` 별도 기록, `Download Images`는 이전과 같은 구간) |
 | 메타데이터 검증 | 만료·바인딩·CCM 서명 검사 추가 |
-| Static | 호출은 동일(Trivy 4회). `timings.tsv`로 하위 구간 기록. `TRIVY_EXTRA_ARGS`는 기본 비어 있음 |
+| Static | 호출은 동일(Trivy 4회 순차). `timings.tsv`로 하위 구간 기록. **오프라인 기본**(DB 갱신 없음) → 시간 변화 |
 | Dynamic | backend가 바뀌면 이전 Fig. 7 수치와 비교 불가. spawner backend를 쓰면 이전 구조 유지 |
 | 다운로드 병렬도 | main과 같은 순차(1) 기본값. `MUCA_CHUNK_WORKERS` |
 
 ## 5. 그대로 둔 것 (판단 보류, open_questions 참고)
 
-- CPU·RSS는 프로세스 단위(원고 각주는 system-wide). `MUCA_METRICS_SYSTEM=1`로 시스템 전체 열을 추가로 기록할 수 있다.
+- CPU·RSS는 프로세스 단위 열과 시스템 전체 열을 함께 기록한다. Table 8에 어느 쪽을 쓸지는 결정 필요(원고 수치는 프로세스 단위로 보임).
 - 라이선스 정책(AGPL만 FAIL), WARN 목록 대소문자 문제(고치면 benign이 PASS(WARN)이 될 수 있음).
 - Director timestamp 만료 단위(시간). `MUCA_TIMESTAMP_EXPIRES_HOURS`로 조정.
 - 커밋된 인증서·개인키(main). 새 배포는 `scripts/gen_certs.sh`, `tools/gen_keys.py`로 생성한다.

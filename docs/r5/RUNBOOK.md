@@ -111,8 +111,10 @@ tar -xzf vehicle_bundle.tar.gz      # 서버에서 만든 묶음
 ```
 
 ```bash
-scripts/vehicle_setup.sh --trivy-db  # venv, podman/trivy 확인, Trivy DB 다운로드, 환경 기록(logs/env_*.txt)
+scripts/vehicle_setup.sh --trivy-db  # venv, podman/trivy 확인, Trivy vuln/Java DB 다운로드, 환경 기록(logs/env_*.txt)
 ```
+
+Static 단계는 Trivy를 **오프라인으로만** 실행한다(`--skip-db-update --skip-java-db-update --offline-scan`). DB는 이 단계에서만 받는다. DB 버전은 `logs/trivy_db_*.json`에 남는다.
 
 `logs/env_*.txt`의 내용을 `docs/r5/environment.md` 2절에 옮긴다.
 
@@ -164,15 +166,41 @@ scripts/vehicle_run.sh --baseline-mode stateful --muca          # stateful+muca
 
 매 실행마다: 초기 상태 복원(체크섬 기록) → 컨테이너 저장소 정리(`container_reset`) → 서버 릴리스/replay 선택 → 1회 업데이트 → `results/raw/<name>_<ts>.jsonl`에 한 줄. 실행별 stdout·결과 JSON·계측 TSV는 같은 이름의 폴더에 남는다.
 
+원고 항목별 설정 파일(Table 5, Table 8, Fig. 5~7, A1, A3, A4)과 권장 순서는 [REEXPERIMENT.md](REEXPERIMENT.md) 2·4절에 있다.
+
 ## 6. A3 (동적 단계만)
 
+현재 격리 설정 기록(A3-1)과 timeout 보정(A3-3), benign 이미지로 먼저:
+
 ```bash
-.venv/bin/python Primary_ECU/tools/dynamic_only.py artifacts/out/ivi_2.0.0.tar --profile current --runs 10 --jsonl calib.jsonl
+.venv/bin/python Primary_ECU/tools/dynamic_only.py artifacts/out/ivi_2.0.0.tar --runs 1 --report-md docs/r5/a3_isolation_current.md
 ```
 
-benign 이미지로 관찰 시간·허용 프로세스 목록(`Primary_ECU/dynamic/policy.json`)을 먼저 보정한다. `--profile hardened`로 강화 프로필을 비교한다.
+```bash
+.venv/bin/python Primary_ECU/tools/dynamic_only.py artifacts/out/ivi_2.0.0.tar --runs 10 --calibrate calib.json
+```
+
+`calib.json`의 권장값과 `processes_seen`으로 `Primary_ECU/dynamic/policy.json`(`ready`, `allowed_processes`, timeout)을 확정한다. 강화 프로필 비교(A3-4):
+
+```bash
+.venv/bin/python Primary_ECU/tools/dynamic_only.py artifacts/out/ivi_2.4.1.tar --profile hardened --runs 10 --jsonl experiments/r5/results/raw/a3_hardened_runtime_bypass.jsonl
+```
+
+## 6-1. 실험 없이 얻는 지표 (A2-1, A2-2, A4)
+
+```bash
+.venv/bin/python experiments/r5/image_analysis.py layers artifacts/out/ivi_1.0.0.tar artifacts/out/ivi_2.0.0.tar
+```
+
+```bash
+.venv/bin/python experiments/r5/image_analysis.py pair --name hu860 artifacts/out/ivi_1.0.0.tar artifacts/out/ivi_2.0.0.tar --avg-kb 256
+```
+
+```bash
+scripts/release.sh metrics > experiments/r5/results/summary/ccm_generation.csv    # 서버에서
+```
 
 ## 7. 확인 사항
 
 - 로컬(WSL2, Docker 브로커)에서 검증한 범위: 메타데이터 검증 전체, stateful 규칙, CCM 서명, 이력 정책, 청크·target 해시 검증, protected-content 판정, replay, 하니스·분석, Docker/스크립트 서버.
-- **이 PC에 podman·trivy가 없어 RPi에서 처음 확인해야 하는 부분**: `podman load`로 정규 OCI tar 적재, static 단계 전체, Podman dynamic backend, 설치(`install` 단계), `artifacts/build_artifacts.sh`.
+- **이 PC에 podman·trivy가 없어 RPi에서 처음 확인해야 하는 부분**: `podman load`로 정규 OCI tar 적재, static 단계 전체(오프라인 Trivy), Podman dynamic backend(판정 흐름은 stub 테스트만), 설치(`install` 단계), `artifacts/build_artifacts.sh`. 확인 순서는 REEXPERIMENT.md 3절.
