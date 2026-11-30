@@ -23,6 +23,9 @@ case "${1:-}" in
     printf 'BASE_V1_IMAGE=localhost/fakehu:1\nBASE_V2_IMAGE=localhost/fakehu:2\nPLATFORM=linux/amd64\nOUT_DIR=out\n' > "$REPO/artifacts/artifacts.env"
     echo "[vtest] bases built; artifacts/artifacts.env points to them. next: $0 exec artifacts/build_artifacts.sh" ;;
   exec) shift; docker exec -e MUCA_PY=python3 -w "$REPO" muca-vtest bash -c "$*" ;;
-  down) docker rm -f muca-vtest ;;
+  down)
+    # files written by the container (root) go back to the invoking user before removal
+    docker exec muca-vtest chown -R "$(id -u):$(id -g)" "$REPO" 2>/dev/null || true
+    docker rm -f muca-vtest ;;
   *) sed -n '2,9p' "$0"; exit 1 ;;
 esac
