@@ -57,6 +57,8 @@ root_keys/
 # MQTT / TLS / Secret
 *.conf
 *.secret
+# test artifact definition (secret_leak case, contains only fake credentials) must be tracked
+!artifacts/containerfiles/Containerfile.secret
 *.password
 
 
